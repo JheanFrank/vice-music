@@ -381,24 +381,26 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
   const titleKeywords = rawTitleWords.filter(w => !stopWords.has(w));
   const effectiveTitleWords = titleKeywords.length > 0 ? titleKeywords : rawTitleWords;
 
-  // Buscar ISRC y Colaboradores Oficiales en Deezer solo si no tenemos duración real
+  // Buscar ISRC y Colaboradores Oficiales en Deezer para empatar 100% con el preview oficial
   let isrc = isrcParam;
   let resolvedArtist = cleanArtist;
-  if (!isrc && (!durationParam || durationParam < 30 || durationParam === 180)) {
+  const hasRealDur = durationParam > 30 && durationParam !== 180;
+  if (!isrc) {
     try {
       const dzQueries = [];
       if (extractedFromFeat.length > 0) {
         dzQueries.push(`${cleanTitle} ${extractedFromFeat.slice(0, 2).join(' ')}`);
-        dzQueries.push(`${cleanTitle} ${isRemixRequest ? 'remix' : ''}`);
       }
       dzQueries.push(`${primaryArtist} ${cleanTitle} ${isRemixRequest ? 'remix' : ''}`);
-      dzQueries.push(`${cleanArtist} ${cleanTitle}`);
+      if (!hasRealDur && cleanArtist !== primaryArtist) {
+        dzQueries.push(`${cleanArtist} ${cleanTitle}`);
+      }
 
       const dzResponses = await Promise.all(
         dzQueries.map(q => 
           fetch(`https://api.deezer.com/search?q=${encodeURIComponent(q.trim())}&limit=5`, {
             headers: { 'User-Agent': USER_AGENT },
-            signal: AbortSignal.timeout(2000)
+            signal: AbortSignal.timeout(hasRealDur ? 1400 : 2000)
           }).then(r => r.json()).catch(() => null)
         )
       );
@@ -732,6 +734,9 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
       s += 240; // Canal oficial del artista
     }
 
+    if (c.fromIsrc) {
+      s += 550; // Coincidencia exacta por código ISRC discográfico del preview oficial
+    }
     if (c.hasAudioBadge || /provided to youtube/i.test(combined)) {
       s += 200;
     }
@@ -1465,7 +1470,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.3.14', status: 'online', engine: 'Vice Music 3D Coverflow + Native HLS Hi-Fi Audio + YT Official Engine' }));
+      return res.end(JSON.stringify({ version: '8.3.15', status: 'online', engine: 'Vice Music 3D Coverflow + Native HLS Hi-Fi Audio + YT Official Engine' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT

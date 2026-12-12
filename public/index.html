@@ -66,7 +66,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,400;0,700;0,900;1,900&family=Orbitron:wght@600;900&family=Plus+Jakarta+Sans:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=8314">
+  <link rel="stylesheet" href="style.css?v=8315">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
 </head>
 <body>
@@ -91,7 +91,7 @@
       <div class="brand-text">
         <div style="display: flex; align-items: center; gap: 0.6rem;">
           <h1 class="logo-title">VICE<span>MUSIC</span></h1>
-          <span class="version-badge" id="versionBadge" title="Versión de Vice Music">v8.3.14</span>
+          <span class="version-badge" id="versionBadge" title="Versión de Vice Music">v8.3.15</span>
         </div>
         <p class="tagline">LEONIDA STATE // FULL ALBUMS & LOSSLESS VAULT</p>
       </div>
@@ -138,8 +138,8 @@
       </button>
 
       <button class="view-btn" id="tabPlaylist" data-mode="playlist" title="Ver mi playlist personal en 3D">
-        <span style="font-size: 1.15rem; line-height: 1;">✨</span>
-        <span>MI PLAYLIST 3D</span>
+        <span style="font-size: 1.05rem; line-height: 1;">✨</span>
+        <span><span class="hide-mobile">MI </span>PLAYLIST<span class="hide-mobile"> 3D</span></span>
         <span class="pill-mini" id="playlistBadgeCount" style="background: linear-gradient(135deg, var(--vice-cyan), #9d00ff); color: #fff;">0</span>
       </button>
 
@@ -148,7 +148,7 @@
           <circle cx="12" cy="12" r="10"></circle>
           <circle cx="12" cy="12" r="3"></circle>
         </svg>
-        <span>ÁLBUMES COMPLETOS</span>
+        <span>ÁLBUMES<span class="hide-mobile"> COMPLETOS</span></span>
         <span class="pill-mini">DISCOGRAFÍAS</span>
       </button>
 
@@ -158,7 +158,7 @@
           <circle cx="6" cy="18" r="3"></circle>
           <circle cx="18" cy="16" r="3"></circle>
         </svg>
-        <span>PISTAS INDIVIDUALES</span>
+        <span>PISTAS<span class="hide-mobile"> INDIVIDUALES</span></span>
       </button>
     </div>
 
@@ -974,6 +974,6 @@
   <audio id="audioElementB" preload="auto" playsinline webkit-playsinline></audio>
   
   <script src="https://www.youtube.com/iframe_api"></script>
-  <script src="app.js?v=8314"></script>
+  <script src="app.js?v=8315"></script>
 </body>
 </html>

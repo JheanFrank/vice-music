@@ -1,7 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 
-const DATA_DIR = path.resolve('data');
+const REPO_SEED_FILE = path.resolve('data', 'vice_store.json');
+const DATA_DIR = process.env.VICE_DATA_DIR || (fs.existsSync('/var/data') ? '/var/data' : path.resolve('data'));
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
@@ -10,22 +11,35 @@ let db = null;
 let useJsonStore = false;
 const JSON_FILE = path.join(DATA_DIR, 'vice_store.json');
 
+function normalizeSongKey(title) {
+  return (title || '').toLowerCase().replace(/\s*[\(\[].*?[\)\]]/gi, '').trim();
+}
+
 // Inicializar almacenamiento JSON por defecto para máxima compatibilidad
 function loadJsonStore() {
   if (!fs.existsSync(JSON_FILE)) {
+    if (REPO_SEED_FILE !== JSON_FILE && fs.existsSync(REPO_SEED_FILE)) {
+      try {
+        fs.copyFileSync(REPO_SEED_FILE, JSON_FILE);
+        return JSON.parse(fs.readFileSync(JSON_FILE, 'utf-8'));
+      } catch (_) {}
+    }
     const initial = {
       users: {
         admin: { username: 'admin', password: 'admin', role: 'VIP Admin', created_at: new Date().toISOString() }
       },
-      playlists: {}
+      playlists: {},
+      deleted: {}
     };
     fs.writeFileSync(JSON_FILE, JSON.stringify(initial, null, 2), 'utf-8');
     return initial;
   }
   try {
-    return JSON.parse(fs.readFileSync(JSON_FILE, 'utf-8'));
+    const parsed = JSON.parse(fs.readFileSync(JSON_FILE, 'utf-8'));
+    if (!parsed.deleted) parsed.deleted = {};
+    return parsed;
   } catch (_) {
-    return { users: {}, playlists: {} };
+    return { users: {}, playlists: {}, deleted: {} };
   }
 }
 
@@ -63,12 +77,23 @@ try {
       album TEXT,
       duration INTEGER,
       video_id TEXT,
+      updated_at INTEGER DEFAULT 0,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(username, title, artist)
     );
+    CREATE TABLE IF NOT EXISTS playlist_tombstones (
+      username TEXT NOT NULL,
+      song_key TEXT NOT NULL,
+      deleted_at INTEGER NOT NULL,
+      PRIMARY KEY (username, song_key)
+    );
   `);
 
-  // Migración automática de columnas para usuarios existentes
+  // Migración automática de columnas para usuarios y playlists existentes
+  try {
+    const plCols = db.prepare("PRAGMA table_info(playlists)").all().map(c => c.name);
+    if (!plCols.includes('updated_at')) db.exec("ALTER TABLE playlists ADD COLUMN updated_at INTEGER DEFAULT 0");
+  } catch (_) {}
   try {
     const userCols = db.prepare("PRAGMA table_info(users)").all();
     const colNames = userCols.map(c => c.name);
@@ -264,7 +289,7 @@ export function getPlaylist(username) {
 
   if (db && !useJsonStore) {
     try {
-      const stmt = db.prepare('SELECT id, title, artist, cover, preview, album, duration, video_id as videoId, created_at FROM playlists WHERE lower(username) = ? ORDER BY id DESC');
+      const stmt = db.prepare('SELECT id, title, artist, cover, preview, album, duration, video_id as videoId, updated_at as updatedAt, created_at FROM playlists WHERE lower(username) = ? ORDER BY id DESC');
       return stmt.all(cleanUser) || [];
     } catch (_) {}
   }
@@ -273,15 +298,47 @@ export function getPlaylist(username) {
   return store.playlists[cleanUser] || [];
 }
 
+export function getPlaylistTombstones(username) {
+  if (!username) return {};
+  const cleanUser = username.trim().toLowerCase();
+  const map = {};
+
+  if (db && !useJsonStore) {
+    try {
+      const rows = db.prepare('SELECT song_key, deleted_at FROM playlist_tombstones WHERE lower(username) = ?').all(cleanUser);
+      for (const r of (rows || [])) {
+        if (r && r.song_key) map[r.song_key] = r.deleted_at || 0;
+      }
+      return map;
+    } catch (_) {}
+  }
+
+  const store = loadJsonStore();
+  return (store.deleted && store.deleted[cleanUser]) ? { ...store.deleted[cleanUser] } : {};
+}
+
 export function addMultipleToPlaylist(username, tracks, position = 'end') {
   if (!username || !Array.isArray(tracks) || tracks.length === 0) return getPlaylist(username);
   const cleanUser = username.trim().toLowerCase();
+  const now = Date.now();
 
   const current = getPlaylist(cleanUser);
   const existingKeys = new Set(current.map(t => `${t.title.toLowerCase().trim()}___${(t.artist || '').toLowerCase().trim()}`));
   
-  const toAdd = tracks.filter(t => t && t.title && !existingKeys.has(`${t.title.toLowerCase().trim()}___${(t.artist || '').toLowerCase().trim()}`));
+  const toAdd = tracks
+    .filter(t => t && t.title && !existingKeys.has(`${t.title.toLowerCase().trim()}___${(t.artist || '').toLowerCase().trim()}`))
+    .map(t => ({ ...t, updatedAt: t.updatedAt || now }));
   if (toAdd.length === 0) return current;
+
+  if (db && !useJsonStore) {
+    try {
+      const delTomb = db.prepare('DELETE FROM playlist_tombstones WHERE lower(username) = ? AND song_key = ?');
+      for (const t of toAdd) {
+        const sk = normalizeSongKey(t.title);
+        if (sk) delTomb.run(cleanUser, sk);
+      }
+    } catch (_) {}
+  }
 
   let updatedList = [];
   if (position === 'start') {
@@ -297,18 +354,21 @@ export function setPlaylist(username, fullPlaylist) {
   if (!username) return [];
   const cleanUser = username.trim().toLowerCase();
   const list = Array.isArray(fullPlaylist) ? fullPlaylist : [];
+  const now = Date.now();
 
   if (db && !useJsonStore) {
     try {
       db.prepare('DELETE FROM playlists WHERE lower(username) = ?').run(cleanUser);
       const insertStmt = db.prepare(`
-        INSERT INTO playlists (username, title, artist, cover, preview, album, duration, video_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO playlists (username, title, artist, cover, preview, album, duration, video_id, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
+      const delTomb = db.prepare('DELETE FROM playlist_tombstones WHERE lower(username) = ? AND song_key = ?');
       // Insertar en orden inverso para que ORDER BY id DESC preserve la lista exactamente
       for (let i = list.length - 1; i >= 0; i--) {
         const t = list[i];
         if (t && t.title) {
+          const ts = Number(t.updatedAt) || now;
           insertStmt.run(
             cleanUser,
             t.title,
@@ -317,8 +377,11 @@ export function setPlaylist(username, fullPlaylist) {
             t.preview || t.audioUrl || '',
             t.album || '',
             t.duration || 0,
-            t.videoId || t.video_id || ''
+            t.videoId || t.video_id || '',
+            ts
           );
+          const sk = normalizeSongKey(t.title);
+          if (sk) delTomb.run(cleanUser, sk);
         }
       }
       const resTracks = getPlaylist(cleanUser);
@@ -335,7 +398,7 @@ export function setPlaylist(username, fullPlaylist) {
 
   const store = loadJsonStore();
   store.playlists[cleanUser] = list.map((t, idx) => ({
-    id: t.id || (Date.now() + idx),
+    id: t.id || (now + idx),
     title: t.title,
     artist: t.artist || 'Desconocido',
     cover: t.cover || '',
@@ -343,6 +406,7 @@ export function setPlaylist(username, fullPlaylist) {
     album: t.album || '',
     duration: t.duration || 0,
     videoId: t.videoId || t.video_id || '',
+    updatedAt: Number(t.updatedAt) || now,
     created_at: t.created_at || new Date().toISOString()
   }));
   saveJsonStore(store);
@@ -352,12 +416,17 @@ export function setPlaylist(username, fullPlaylist) {
 export function addToPlaylist(username, track) {
   if (!username || !track || !track.title) throw new Error('Datos de canción incompletos');
   const cleanUser = username.trim().toLowerCase();
+  const now = Date.now();
+  const sk = normalizeSongKey(track.title);
 
   if (db && !useJsonStore) {
     try {
+      if (sk) {
+        db.prepare('DELETE FROM playlist_tombstones WHERE lower(username) = ? AND song_key = ?').run(cleanUser, sk);
+      }
       const stmt = db.prepare(`
-        INSERT OR REPLACE INTO playlists (username, title, artist, cover, preview, album, duration, video_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT OR REPLACE INTO playlists (username, title, artist, cover, preview, album, duration, video_id, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       stmt.run(
         cleanUser,
@@ -367,11 +436,15 @@ export function addToPlaylist(username, track) {
         track.preview || track.audioUrl || '',
         track.album || '',
         track.duration || 0,
-        track.videoId || ''
+        track.videoId || track.video_id || '',
+        now
       );
       const resTracks = getPlaylist(cleanUser);
       try {
         const store = loadJsonStore();
+        if (store.deleted && store.deleted[cleanUser] && sk) {
+          delete store.deleted[cleanUser][sk];
+        }
         store.playlists[cleanUser] = resTracks;
         saveJsonStore(store);
       } catch (_) {}
@@ -383,19 +456,22 @@ export function addToPlaylist(username, track) {
 
   const store = loadJsonStore();
   if (!store.playlists[cleanUser]) store.playlists[cleanUser] = [];
-  
-  // Evitar duplicados
+  if (store.deleted && store.deleted[cleanUser] && sk) {
+    delete store.deleted[cleanUser][sk];
+  }
+
   const exists = store.playlists[cleanUser].some(t => t.title.toLowerCase() === track.title.toLowerCase() && t.artist.toLowerCase() === (track.artist || '').toLowerCase());
   if (!exists) {
     store.playlists[cleanUser].unshift({
-      id: Date.now(),
+      id: now,
       title: track.title,
       artist: track.artist || 'Desconocido',
       cover: track.cover || '',
       preview: track.preview || track.audioUrl || '',
       album: track.album || '',
       duration: track.duration || 0,
-      videoId: track.videoId || '',
+      videoId: track.videoId || track.video_id || '',
+      updatedAt: now,
       created_at: new Date().toISOString()
     });
     saveJsonStore(store);
@@ -407,19 +483,38 @@ export function removeFromPlaylist(username, title, artist, id = null) {
   if (!username) return [];
   const cleanUser = username.trim().toLowerCase();
   const cleanTitle = (title || '').trim().toLowerCase();
+  const sk = normalizeSongKey(title);
   const numId = id ? parseInt(id, 10) : null;
+  const now = Date.now();
 
   if (db && !useJsonStore) {
     try {
+      let resolvedKey = sk;
       if (numId && !isNaN(numId)) {
+        if (!resolvedKey) {
+          const row = db.prepare('SELECT title FROM playlists WHERE lower(username) = ? AND id = ?').get(cleanUser, numId);
+          if (row?.title) resolvedKey = normalizeSongKey(row.title);
+        }
         db.prepare('DELETE FROM playlists WHERE lower(username) = ? AND id = ?').run(cleanUser, numId);
-      } else if (cleanTitle) {
+      }
+      if (cleanTitle) {
         db.prepare('DELETE FROM playlists WHERE lower(username) = ? AND trim(lower(title)) = ?').run(cleanUser, cleanTitle);
+      }
+      if (resolvedKey) {
+        db.prepare(`
+          INSERT OR REPLACE INTO playlist_tombstones (username, song_key, deleted_at)
+          VALUES (?, ?, ?)
+        `).run(cleanUser, resolvedKey, now);
       }
       const resTracks = getPlaylist(cleanUser);
       try {
         const store = loadJsonStore();
         store.playlists[cleanUser] = resTracks;
+        if (resolvedKey) {
+          if (!store.deleted) store.deleted = {};
+          if (!store.deleted[cleanUser]) store.deleted[cleanUser] = {};
+          store.deleted[cleanUser][resolvedKey] = now;
+        }
         saveJsonStore(store);
       } catch (_) {}
       return resTracks;
@@ -433,6 +528,11 @@ export function removeFromPlaylist(username, title, artist, id = null) {
       if (cleanTitle && (t.title || '').trim().toLowerCase() === cleanTitle) return false;
       return true;
     });
+    if (sk) {
+      if (!store.deleted) store.deleted = {};
+      if (!store.deleted[cleanUser]) store.deleted[cleanUser] = {};
+      store.deleted[cleanUser][sk] = now;
+    }
     saveJsonStore(store);
     return store.playlists[cleanUser];
   }

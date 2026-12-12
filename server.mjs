@@ -8,7 +8,7 @@ import { spawn } from 'child_process';
 import { Readable } from 'stream';
 import ffmpegPath from 'ffmpeg-static';
 import { Ytdl, Client, createPoTokenProvider } from '@distube/ytdl-core';
-import { getUser, createUser, getPlaylist, addToPlaylist, removeFromPlaylist, addMultipleToPlaylist, setPlaylist, isUserVipActive, setUserVip } from './db.mjs';
+import { getUser, createUser, getPlaylist, getPlaylistTombstones, addToPlaylist, removeFromPlaylist, addMultipleToPlaylist, setPlaylist, isUserVipActive, setUserVip } from './db.mjs';
 
 try {
   if (ffmpegPath) fs.chmodSync(ffmpegPath, 0o755);
@@ -1083,17 +1083,133 @@ async function searchTracksDeezer(q) {
   }));
 }
 
-let cachedTopColombia = null;
-let cachedTopColombiaTime = 0;
+const COUNTRY_CHARTS = {
+  CO: { code: 'CO', name: 'COLOMBIA', flag: '🇨🇴', playlistId: 1116188451, chartId: 73, itunes: 'co' },
+  MX: { code: 'MX', name: 'MÉXICO', flag: '🇲🇽', playlistId: 1111142361, chartId: 49, itunes: 'mx' },
+  US: { code: 'US', name: 'ESTADOS UNIDOS', flag: '🇺🇸', playlistId: 1313621735, chartId: 12, itunes: 'us' },
+  ES: { code: 'ES', name: 'ESPAÑA', flag: '🇪🇸', playlistId: 1116190041, chartId: 39, itunes: 'es' },
+  AR: { code: 'AR', name: 'ARGENTINA', flag: '🇦🇷', playlistId: 1279119721, chartId: 1, itunes: 'ar' },
+  PE: { code: 'PE', name: 'PERÚ', flag: '🇵🇪', playlistId: 1362518525, chartId: 152, itunes: 'pe' },
+  CL: { code: 'CL', name: 'CHILE', flag: '🇨🇱', playlistId: 1279119121, chartId: 27, itunes: 'cl' },
+  BR: { code: 'BR', name: 'BRASIL', flag: '🇧🇷', playlistId: 1111141961, chartId: 16, itunes: 'br' },
+  EC: { code: 'EC', name: 'ECUADOR', flag: '🇪🇨', playlistId: 1116188451, chartId: 0, itunes: 'ec' },
+  PA: { code: 'PA', name: 'PANAMÁ', flag: '🇵🇦', playlistId: 1116188451, chartId: 0, itunes: 'pa' },
+  DO: { code: 'DO', name: 'REPÚBLICA DOMINICANA', flag: '🇩🇴', playlistId: 1116188451, chartId: 0, itunes: 'do' },
+  GLOBAL: { code: 'GLOBAL', name: 'TU PAÍS', flag: '🌎', playlistId: 3155776842, chartId: 0, itunes: 'us' }
+};
 
-async function getTopColombia() {
+const IP_COUNTRY_CACHE = new Map();
+const homeChartCache = new Map(); // countryCode -> { data, ts }
+
+function isBrokenArtistImg(url) {
+  if (!url || typeof url !== 'string') return true;
+  if (!url.startsWith('http')) return true;
+  if (url.includes('/artist//') || url.includes('/cover//')) return true;
+  if (url.includes('23fc8c0353fa282b7db5b6a71eec8bce') || url.includes('d41d8cd98f00b204e9800998ecf8427e')) return true;
+  if (url.includes('placeholder.com')) return true;
+  return false;
+}
+
+const KNOWN_ARTIST_PICTURES = {
+  'ryan castro': 'https://cdn-images.dzcdn.net/images/artist/85e4705e8cab0354605581abd89c703d/500x500-000000-80-0-0.jpg',
+  'karol g': 'https://cdn-images.dzcdn.net/images/artist/5b0aab23f8d2856951a92f3a9faf70e3/500x500-000000-80-0-0.jpg',
+  'feid': 'https://cdn-images.dzcdn.net/images/artist/e629c93e03b3c225d8d52a42bae71537/500x500-000000-80-0-0.jpg',
+  'bad bunny': 'https://cdn-images.dzcdn.net/images/artist/044a3f315b041864887a8dd8709e6926/500x500-000000-80-0-0.jpg',
+  'diomedes diaz': 'https://cdn-images.dzcdn.net/images/artist/fd9922415127264b9708992d5b0908a4/500x500-000000-80-0-0.jpg',
+  'silvestre dangond': 'https://cdn-images.dzcdn.net/images/artist/615aa8dceb24854b2cfdbe6339067242/500x500-000000-80-0-0.jpg',
+  'beele': 'https://cdn-images.dzcdn.net/images/artist/517e60ed50f56034769b7e845a71e35c/500x500-000000-80-0-0.jpg',
+  'shakira': 'https://cdn-images.dzcdn.net/images/artist/69c569506a8ff6ab0edfecbd1adf94b0/500x500-000000-80-0-0.jpg',
+  'j balvin': 'https://cdn-images.dzcdn.net/images/artist/325eaa46bc25052d0e3d549d60cc8225/500x500-000000-80-0-0.jpg',
+  'blessd': 'https://cdn-images.dzcdn.net/images/artist/69b88c2b62f4380bce18095beb96527c/500x500-000000-80-0-0.jpg',
+  'maluma': 'https://cdn-images.dzcdn.net/images/artist/88eb26f3fc30dfed7059d709876bcff2/500x500-000000-80-0-0.jpg',
+  'don omar': 'https://cdn-images.dzcdn.net/images/artist/3edb52cebe741e547363a093e26d4655/500x500-000000-80-0-0.jpg'
+};
+
+async function ensureValidArtistPictures(artistsList) {
+  if (!Array.isArray(artistsList)) return [];
+  return Promise.all(artistsList.map(async (a) => {
+    if (!a || !a.name) return a;
+    const normName = normalizeStr(a.name);
+    if (normName === 'blessd' && (a.id === 89617302 || isBrokenArtistImg(a.picture))) {
+      a.id = 106632;
+      a.picture = KNOWN_ARTIST_PICTURES.blessd;
+      return a;
+    }
+    if (!isBrokenArtistImg(a.picture)) return a;
+    if (KNOWN_ARTIST_PICTURES[normName]) {
+      a.picture = KNOWN_ARTIST_PICTURES[normName];
+      return a;
+    }
+    try {
+      const sRes = await fetchDeezer(`/search/artist?q=${encodeURIComponent(a.name)}&limit=5`);
+      const candidates = (sRes && Array.isArray(sRes.data) ? sRes.data : [])
+        .filter(c => normalizeStr(c.name) === normName && !isBrokenArtistImg(c.picture_xl || c.picture_big || c.picture_medium))
+        .sort((x, y) => (y.nb_fan || 0) - (x.nb_fan || 0));
+      if (candidates[0]) {
+        a.id = candidates[0].id;
+        a.picture = candidates[0].picture_xl || candidates[0].picture_big || candidates[0].picture_medium;
+        return a;
+      }
+      const trRes = await fetchDeezer(`/search?q=${encodeURIComponent(a.name)}&limit=3`);
+      const trHit = (trRes && Array.isArray(trRes.data) ? trRes.data : []).find(t => t.album && !isBrokenArtistImg(t.album.cover_xl || t.album.cover_big));
+      if (trHit) {
+        a.picture = trHit.album.cover_xl || trHit.album.cover_big;
+      }
+    } catch (_) {}
+    return a;
+  }));
+}
+
+async function detectClientCountry(req, explicitCode = '') {
+  const cleanExp = (explicitCode || '').trim().toUpperCase();
+  if (cleanExp && COUNTRY_CHARTS[cleanExp]) return cleanExp;
+
+  const headerCountry = (req.headers['cf-ipcountry'] || req.headers['x-country-code'] || req.headers['x-vercel-ip-country'] || '').toString().trim().toUpperCase();
+  if (headerCountry && COUNTRY_CHARTS[headerCountry]) return headerCountry;
+
+  const xff = (req.headers['x-forwarded-for'] || '').toString().split(',')[0].trim();
+  const rawIp = xff || req.socket?.remoteAddress || '';
+  const ip = rawIp.replace(/^::ffff:/, '').trim();
+  if (ip && !/^(127\.|10\.|192\.168\.|::1|localhost)/.test(ip)) {
+    const cached = IP_COUNTRY_CACHE.get(ip);
+    if (cached && (Date.now() - cached.ts < 6 * 3600 * 1000)) {
+      return cached.code;
+    }
+    try {
+      const geoRes = await fetch(`https://api.country.is/${encodeURIComponent(ip)}`, { signal: AbortSignal.timeout(950) });
+      if (geoRes.ok) {
+        const geo = await geoRes.json();
+        const cc = (geo?.country || '').toUpperCase();
+        if (cc) {
+          const mapped = COUNTRY_CHARTS[cc] ? cc : 'CO';
+          IP_COUNTRY_CACHE.set(ip, { code: mapped, ts: Date.now() });
+          return mapped;
+        }
+      }
+    } catch (_) {}
+  }
+
+  const lang = (req.headers['accept-language'] || '').toLowerCase();
+  if (lang.includes('es-mx')) return 'MX';
+  if (lang.includes('es-es')) return 'ES';
+  if (lang.includes('es-ar')) return 'AR';
+  if (lang.includes('es-cl')) return 'CL';
+  if (lang.includes('es-pe')) return 'PE';
+  if (lang.includes('pt-br')) return 'BR';
+  if (lang.includes('en-us')) return 'US';
+  return 'CO';
+}
+
+async function getTopByCountry(countryCode = 'CO') {
+  const cfg = COUNTRY_CHARTS[countryCode] || COUNTRY_CHARTS.CO;
   const now = Date.now();
-  if (cachedTopColombia && cachedTopColombia.tracks && cachedTopColombia.tracks.length > 0 && (now - cachedTopColombiaTime < 1000 * 60 * 10)) {
-    return cachedTopColombia;
+  const cachedEntry = homeChartCache.get(cfg.code);
+  if (cachedEntry && cachedEntry.data?.tracks?.length > 0 && (now - cachedEntry.ts < 1000 * 60 * 10)) {
+    return cachedEntry.data;
   }
 
   try {
-    const plData = await fetchDeezer('/playlist/1116188451');
+    const plData = await fetchDeezer(`/playlist/${cfg.playlistId}`);
     let tracks = (plData && plData.tracks && Array.isArray(plData.tracks.data))
       ? plData.tracks.data.slice(0, 10).map((t, idx) => ({
           rank: idx + 1,
@@ -1113,71 +1229,84 @@ async function getTopColombia() {
         }))
       : [];
 
-    // Artistas Populares en Colombia (Deezer Chart Colombia ID 73)
+    // Artistas Populares del país conectado (hasta 24 para soportar "Ver más artistas")
     let artists = [];
-    try {
-      const artChart = await fetchDeezer('/chart/73/artists');
-      if (artChart && Array.isArray(artChart.data) && artChart.data.length > 0) {
-        const candidateArtists = artChart.data.slice(0, 10).map((a, idx) => ({
-          rank: idx + 1,
-          id: a.id,
-          name: a.name,
-          picture: a.picture_xl || a.picture_big || a.picture_medium,
-          link: a.link,
-          nbFans: a.nb_fan || null,
-          type: 'artist'
-        }));
+    const seenArtistNorm = new Set();
+    const pushArtist = (artObj) => {
+      if (!artObj || !artObj.name) return;
+      const nk = normalizeStr(artObj.name);
+      if (!nk || seenArtistNorm.has(nk)) return;
+      seenArtistNorm.add(nk);
+      artists.push({
+        ...artObj,
+        rank: artists.length + 1,
+        type: 'artist'
+      });
+    };
 
-        // Detectar si Deezer geolocalizó la IP del servidor en EE.UU. devolviendo Drake, Linkin Park, Taylor Swift, etc.
-        const isGlobalLeak = candidateArtists.some(a => /drake|linkin park|taylor swift|noah kahan|olivia rodrigo|kendrick lamar/i.test(a.name));
-        if (!isGlobalLeak) {
-          artists = candidateArtists;
-        }
-      } else {
-        // Fallback 1: Extraer los artistas únicos más populares de la playlist oficial Top Colombia
-        if (plData && plData.tracks && Array.isArray(plData.tracks.data)) {
-          const seenArt = new Set();
-          for (const t of plData.tracks.data) {
-            if (t.artist && t.artist.name && !seenArt.has(t.artist.name.toLowerCase())) {
-              seenArt.add(t.artist.name.toLowerCase());
-              artists.push({
-                rank: artists.length + 1,
-                id: t.artist.id,
-                name: t.artist.name,
-                picture: t.artist.picture_xl || t.artist.picture_big || t.artist.picture_medium,
-                link: t.artist.link || `https://www.deezer.com/artist/${t.artist.id}`,
-                nbFans: null,
-                type: 'artist'
-              });
-              if (artists.length >= 10) break;
-            }
+    try {
+      if (cfg.chartId > 0) {
+        const artChart = await fetchDeezer(`/chart/${cfg.chartId}/artists?limit=24`);
+        if (artChart && Array.isArray(artChart.data) && artChart.data.length > 0) {
+          const isUsLeakOnLatam = cfg.code !== 'US' && artChart.data.slice(0, 6).some(a => /drake|linkin park|taylor swift|noah kahan|olivia rodrigo/i.test(a.name));
+          if (!isUsLeakOnLatam) {
+            artChart.data.slice(0, 24).forEach(a => pushArtist({
+              id: a.id,
+              name: a.name,
+              picture: a.picture_xl || a.picture_big || a.picture_medium,
+              link: a.link,
+              nbFans: a.nb_fan || null
+            }));
           }
         }
       }
+      if (plData && plData.tracks && Array.isArray(plData.tracks.data)) {
+        for (const t of plData.tracks.data) {
+          if (t.artist && t.artist.name) {
+            pushArtist({
+              id: t.artist.id,
+              name: t.artist.name,
+              picture: t.artist.picture_xl || t.artist.picture_big || t.artist.picture_medium,
+              link: t.artist.link || `https://www.deezer.com/artist/${t.artist.id}`
+            });
+          }
+          if (artists.length >= 24) break;
+        }
+      }
     } catch (artErr) {
-      console.warn('Chart de artistas Colombia fallback:', artErr.message);
+      console.warn('Chart de artistas fallback:', artErr.message);
     }
 
-    // Fallback 2: Superestrellas 100% auténticas de Colombia si los servicios externos están caídos
-    if (artists.length === 0) {
-      artists = [
-        { rank: 1, id: 13915127, name: 'Ryan Castro', picture: 'https://cdn-images.dzcdn.net/images/artist/85e4705e8cab0354605581abd89c703d/500x500-000000-80-0-0.jpg', type: 'artist' },
-        { rank: 2, id: 4894676, name: 'KAROL G', picture: 'https://cdn-images.dzcdn.net/images/artist/5b0aab23f8d2856951a92f3a9faf70e3/500x500-000000-80-0-0.jpg', type: 'artist' },
-        { rank: 3, id: 5041443, name: 'Feid', picture: 'https://cdn-images.dzcdn.net/images/artist/e629c93e03b3c225d8d52a42bae71537/500x500-000000-80-0-0.jpg', type: 'artist' },
-        { rank: 4, id: 10583405, name: 'Bad Bunny', picture: 'https://cdn-images.dzcdn.net/images/artist/044a3f315b041864887a8dd8709e6926/500x500-000000-80-0-0.jpg', type: 'artist' },
-        { rank: 5, id: 74614, name: 'Diomedes Diaz', picture: 'https://cdn-images.dzcdn.net/images/artist/fd9922415127264b9708992d5b0908a4/500x500-000000-80-0-0.jpg', type: 'artist' },
-        { rank: 6, id: 388172, name: 'Silvestre Dangond', picture: 'https://cdn-images.dzcdn.net/images/artist/615aa8dceb24854b2cfdbe6339067242/500x500-000000-80-0-0.jpg', type: 'artist' },
-        { rank: 7, id: 64790472, name: 'Beele', picture: 'https://cdn-images.dzcdn.net/images/artist/517e60ed50f56034769b7e845a71e35c/500x500-000000-80-0-0.jpg', type: 'artist' },
-        { rank: 8, id: 160, name: 'Shakira', picture: 'https://cdn-images.dzcdn.net/images/artist/69c569506a8ff6ab0edfecbd1adf94b0/500x500-000000-80-0-0.jpg', type: 'artist' },
-        { rank: 9, id: 574229, name: 'J Balvin', picture: 'https://cdn-images.dzcdn.net/images/artist/325eaa46bc25052d0e3d549d60cc8225/500x500-000000-80-0-0.jpg', type: 'artist' },
-        { rank: 10, id: 89617302, name: 'Blessd', picture: 'https://cdn-images.dzcdn.net/images/artist/23fc8c0353fa282b7db5b6a71eec8bce/500x500-000000-80-0-0.jpg', type: 'artist' }
-      ];
+    // Completar con referentes curados reales (Blessd ID 106632 verificado + top latinos) para tener siempre 16-24 disponibles
+    const curatedTop = [
+      { id: 13915127, name: 'Ryan Castro', picture: KNOWN_ARTIST_PICTURES['ryan castro'] },
+      { id: 4894676, name: 'KAROL G', picture: KNOWN_ARTIST_PICTURES['karol g'] },
+      { id: 1166311, name: 'Feid', picture: KNOWN_ARTIST_PICTURES['feid'] },
+      { id: 10583405, name: 'Bad Bunny', picture: KNOWN_ARTIST_PICTURES['bad bunny'] },
+      { id: 74614, name: 'Diomedes Diaz', picture: KNOWN_ARTIST_PICTURES['diomedes diaz'] },
+      { id: 388172, name: 'Silvestre Dangond', picture: KNOWN_ARTIST_PICTURES['silvestre dangond'] },
+      { id: 64790472, name: 'Beele', picture: KNOWN_ARTIST_PICTURES['beele'] },
+      { id: 160, name: 'Shakira', picture: KNOWN_ARTIST_PICTURES['shakira'] },
+      { id: 574229, name: 'J Balvin', picture: KNOWN_ARTIST_PICTURES['j balvin'] },
+      { id: 106632, name: 'Blessd', picture: KNOWN_ARTIST_PICTURES['blessd'] },
+      { id: 1471894, name: 'Maluma', picture: KNOWN_ARTIST_PICTURES['maluma'] },
+      { id: 4050205, name: 'Don Omar', picture: KNOWN_ARTIST_PICTURES['don omar'] },
+      { id: 7300592, name: 'Manuel Turizo', picture: '' },
+      { id: 11262732, name: 'Rauw Alejandro', picture: '' },
+      { id: 13205042, name: 'Ovy On The Drums', picture: '' },
+      { id: 58399372, name: 'Kapo', picture: '' }
+    ];
+    for (const cArt of curatedTop) {
+      if (artists.length >= 16) break;
+      pushArtist(cArt);
     }
 
-    // Álbumes y Sencillos Populares en Colombia (extraídos de los éxitos de Colombia)
+    artists = await ensureValidArtistPictures(artists.slice(0, 24));
+
+    // Álbumes y Sencillos Populares del país (hasta 18 para "Ver más álbumes")
     let albums = [];
+    const seenAlb = new Set();
     if (plData && plData.tracks && Array.isArray(plData.tracks.data)) {
-      const seenAlb = new Set();
       for (const t of plData.tracks.data) {
         if (t.album && t.album.id && !seenAlb.has(t.album.id)) {
           seenAlb.add(t.album.id);
@@ -1188,23 +1317,24 @@ async function getTopColombia() {
             artist: t.artist ? t.artist.name : 'Artista',
             coverXl: t.album.cover_xl || t.album.cover_big || t.album.cover_medium,
             nbTracks: 1,
-            releaseDate: 'Colombia Trending',
+            releaseDate: cfg.name,
             link: `https://www.deezer.com/album/${t.album.id}`,
             lucidaUrl: `https://lucida.to/?url=${encodeURIComponent(`https://www.deezer.com/album/${t.album.id}`)}`,
             source: 'deezer'
           });
-          if (albums.length >= 6) break;
+          if (albums.length >= 18) break;
         }
       }
     }
 
-    if (albums.length === 0) {
-      const albQueries = ['Blessd', 'Feid', 'Karol G'];
-      for (const q of albQueries) {
-        const albRes = await fetchDeezer(`/search/album?q=${encodeURIComponent(q)}&limit=2`);
+    if (albums.length < 12) {
+      const extraQueries = artists.slice(0, 4).map(a => a.name);
+      const extraResults = await Promise.all(extraQueries.map(q => fetchDeezer(`/search/album?q=${encodeURIComponent(q)}&limit=4`)));
+      for (const albRes of extraResults) {
         if (albRes && Array.isArray(albRes.data)) {
-          albRes.data.forEach(a => {
-            if (!albums.some(existing => existing.deezerId === a.id)) {
+          for (const a of albRes.data) {
+            if (!seenAlb.has(a.id) && !isBrokenArtistImg(a.cover_xl || a.cover_big || a.cover_medium)) {
+              seenAlb.add(a.id);
               albums.push({
                 id: `deezer_${a.id}`,
                 deezerId: a.id,
@@ -1217,16 +1347,18 @@ async function getTopColombia() {
                 lucidaUrl: `https://lucida.to/?url=${encodeURIComponent(a.link || `https://www.deezer.com/album/${a.id}`)}`,
                 source: 'deezer'
               });
+              if (albums.length >= 18) break;
             }
-          });
+          }
         }
+        if (albums.length >= 18) break;
       }
     }
 
-    // Fallback Apple Music Oficial Colombia (100% libre de restricciones en cualquier nube)
+    // Fallback Apple Music RSS por país
     if (tracks.length === 0) {
       try {
-        const itunesRes = await fetch('https://itunes.apple.com/co/rss/topsongs/limit=10/json', {
+        const itunesRes = await fetch(`https://itunes.apple.com/${cfg.itunes || 'co'}/rss/topsongs/limit=10/json`, {
           headers: { 'User-Agent': USER_AGENT },
           signal: AbortSignal.timeout(2500)
         });
@@ -1238,7 +1370,6 @@ async function getTopColombia() {
           const rawImg = imgObj ? imgObj.label : '';
           const coverXl = rawImg ? rawImg.replace(/\/\d+x\d+bb\./, '/1000x1000bb.') : '';
           const trackId = e.id?.attributes?.['im:id'] || `itunes_${idx}`;
-
           return {
             rank: idx + 1,
             id: `itunes_${trackId}`,
@@ -1248,7 +1379,7 @@ async function getTopColombia() {
             album: e['im:collection']?.['im:name']?.label || 'Álbum',
             albumId: null,
             deezerAlbumId: null,
-            coverXl: coverXl,
+            coverXl,
             duration: 30,
             preview: previewObj ? previewObj.attributes?.href : null,
             link: e.id?.label || '',
@@ -1261,44 +1392,22 @@ async function getTopColombia() {
       }
     }
 
-    if (albums.length === 0) {
-      try {
-        const itunesAlbRes = await fetch('https://itunes.apple.com/co/rss/topalbums/limit=6/json', {
-          headers: { 'User-Agent': USER_AGENT },
-          signal: AbortSignal.timeout(2500)
-        });
-        const itunesAlbData = await itunesAlbRes.json();
-        const albEntries = itunesAlbData.feed?.entry || [];
-        albums = albEntries.map(a => {
-          const imgObj = (a['im:image'] && a['im:image'].length) ? a['im:image'][a['im:image'].length - 1] : null;
-          const rawImg = imgObj ? imgObj.label : '';
-          const coverXl = rawImg ? rawImg.replace(/\/\d+x\d+bb\./, '/1000x1000bb.') : '';
-          const albId = a.id?.attributes?.['im:id'] || 'itunes_alb';
-          return {
-            id: `itunes_${albId}`,
-            title: a['im:name']?.label || 'Álbum',
-            artist: a['im:artist']?.label || 'Artista',
-            coverXl: coverXl,
-            nbTracks: a['im:itemCount']?.label || '—',
-            releaseDate: 'Oficial',
-            link: a.link?.attributes?.href || '',
-            source: 'itunes'
-          };
-        });
-      } catch (itunesAlbErr) {
-        console.warn('Fallback iTunes Top Albums falló:', itunesAlbErr.message);
-      }
-    }
-
+    const resultPayload = {
+      countryCode: cfg.code,
+      countryName: cfg.name,
+      countryFlag: cfg.flag,
+      tracks,
+      artists,
+      albums
+    };
     if (tracks.length > 0) {
-      cachedTopColombia = { tracks, artists, albums };
-      cachedTopColombiaTime = now;
+      homeChartCache.set(cfg.code, { data: resultPayload, ts: now });
     }
-    return { tracks, artists, albums };
+    return resultPayload;
   } catch (err) {
-    console.error('Error al obtener Top Colombia:', err);
-    if (cachedTopColombia) return cachedTopColombia;
-    return { tracks: [], artists: [], albums: [] };
+    console.error('Error al obtener Top por país:', err);
+    if (cachedEntry) return cachedEntry.data;
+    return { countryCode: cfg.code, countryName: cfg.name, countryFlag: cfg.flag, tracks: [], artists: [], albums: [] };
   }
 }
 
@@ -1473,7 +1582,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.3.16', status: 'online', engine: 'Vice Music 3D Coverflow + Native HLS Hi-Fi Audio + YT Official Engine' }));
+      return res.end(JSON.stringify({ version: '8.4.0', status: 'online', engine: 'Vice Music 3D Coverflow + Native HLS + Apple Motion Artwork + Cross-Device Sync' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT
@@ -1804,44 +1913,46 @@ const server = http.createServer(async (req, res) => {
       }
 
       try {
-        const queryTerm = encodeURIComponent(`${artist} ${album || title}`);
-        const itunesRes = await fetch(`https://itunes.apple.com/search?media=music&entity=album&limit=3&term=${queryTerm}`, {
-          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
-        });
-        const itunesData = await itunesRes.json();
+        const searchTerms = [];
+        if (album) searchTerms.push(`${artist} ${album}`);
+        if (title && normalizeStr(title) !== normalizeStr(album)) searchTerms.push(`${artist} ${title}`);
+        if (searchTerms.length === 0) searchTerms.push(artist);
 
         let videoUrl = null;
-        if (itunesData && Array.isArray(itunesData.results)) {
-          const normArtist = artist.toLowerCase().trim();
-          const normTitle = (album || title).toLowerCase().trim();
+        const normArtist = normalizeStr(artist);
+        const normTitle = normalizeStr(album || title);
+        const normSong = normalizeStr(title || '');
 
-          for (const item of itunesData.results) {
-            if (!item.collectionViewUrl) continue;
+        for (const term of searchTerms) {
+          if (videoUrl) break;
+          const itunesRes = await fetch(`https://itunes.apple.com/search?media=music&entity=album&limit=4&term=${encodeURIComponent(term)}`, {
+            headers: { 'User-Agent': USER_AGENT },
+            signal: AbortSignal.timeout(2500)
+          });
+          const itunesData = await itunesRes.json();
 
-            const itemArtist = (item.artistName || '').toLowerCase().trim();
-            const itemAlbum = (item.collectionName || '').toLowerCase().trim();
+          if (itunesData && Array.isArray(itunesData.results)) {
+            for (const item of itunesData.results) {
+              if (!item.collectionViewUrl) continue;
+              const itemArtist = normalizeStr(item.artistName || '');
+              const itemAlbum = normalizeStr(item.collectionName || '');
+              const artistMatches = !normArtist || itemArtist.includes(normArtist) || normArtist.includes(itemArtist);
+              const albumMatches = (normTitle && (itemAlbum.includes(normTitle) || normTitle.includes(itemAlbum))) ||
+                                   (normSong && (itemAlbum.includes(normSong) || normSong.includes(itemAlbum)));
+              if (!artistMatches && !albumMatches) continue;
 
-            // Verificación estricta: Artista o Álbum deben coincidir para no asignar carátulas erróneas
-            const artistMatches = itemArtist.includes(normArtist) || normArtist.includes(itemArtist);
-            const albumMatches = itemAlbum.includes(normTitle) || normTitle.includes(itemAlbum);
-
-            if (!artistMatches && !albumMatches) {
-              continue;
-            }
-
-            try {
-              const htmlRes = await fetch(item.collectionViewUrl, {
-                headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36' },
-                signal: AbortSignal.timeout(3500)
-              });
-              const html = await htmlRes.text();
-              const matches = html.match(/https:\/\/mvod\.itunes\.apple\.com\/itunes-assets\/[^\s\"']+\.m3u8/gi);
-              if (matches && matches.length > 0) {
-                videoUrl = matches[0];
-                break;
-              }
-            } catch (pageErr) {
-              // siguiente álbum
+              try {
+                const htmlRes = await fetch(item.collectionViewUrl, {
+                  headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36' },
+                  signal: AbortSignal.timeout(3000)
+                });
+                const html = await htmlRes.text();
+                const matches = html.match(/https:\/\/mvod\.itunes\.apple\.com\/itunes-assets\/[^\s\"']+\.m3u8/gi);
+                if (matches && matches.length > 0) {
+                  videoUrl = matches[0];
+                  break;
+                }
+              } catch (_) {}
             }
           }
         }
@@ -1945,8 +2056,9 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'GET') {
         const user = (reqUrl.searchParams.get('user') || '').trim();
         const tracks = getPlaylist(user);
+        const deletedMap = getPlaylistTombstones(user);
         res.writeHead(200, playlistHeaders);
-        return res.end(JSON.stringify({ success: true, tracks, playlist: tracks }));
+        return res.end(JSON.stringify({ success: true, tracks, playlist: tracks, deletedMap }));
       }
 
       if (req.method === 'POST') {
@@ -1969,8 +2081,9 @@ const server = http.createServer(async (req, res) => {
               throw new Error('Canción o lista requerida');
             }
 
+            const deletedMap = getPlaylistTombstones(user);
             res.writeHead(200, playlistHeaders);
-            return res.end(JSON.stringify({ success: true, tracks, playlist: tracks, message: 'Playlist actualizada con éxito' }));
+            return res.end(JSON.stringify({ success: true, tracks, playlist: tracks, deletedMap, message: 'Playlist actualizada con éxito' }));
           } catch (e) {
             res.writeHead(400, playlistHeaders);
             return res.end(JSON.stringify({ success: false, error: e.message }));
@@ -1990,8 +2103,9 @@ const server = http.createServer(async (req, res) => {
             const artist = (parsed.artist || '').trim();
             const id = parsed.id ? parseInt(parsed.id, 10) : null;
             const tracks = removeFromPlaylist(user, title, artist, id);
+            const deletedMap = getPlaylistTombstones(user);
             res.writeHead(200, playlistHeaders);
-            return res.end(JSON.stringify({ success: true, tracks, playlist: tracks, message: 'Canción eliminada de tu playlist' }));
+            return res.end(JSON.stringify({ success: true, tracks, playlist: tracks, deletedMap, message: 'Canción eliminada de tu playlist' }));
           } catch (e) {
             res.writeHead(400, playlistHeaders);
             return res.end(JSON.stringify({ success: false, error: e.message }));
@@ -2001,15 +2115,21 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    // 0.05 TOP 10 COLOMBIA EN VIVO + ARTISTAS TOP MUNDIALES
-    if (pathname === '/api/top-colombia') {
-      const topData = await getTopColombia();
+    // 0.05 TOP 10 POR PAÍS DEL USUARIO EN VIVO + ARTISTAS + ÁLBUMES
+    if (pathname === '/api/top-colombia' || pathname === '/api/home-chart') {
+      const explicitCountry = (reqUrl.searchParams.get('country') || '').trim();
+      const countryCode = await detectClientCountry(req, explicitCountry);
+      const topData = await getTopByCountry(countryCode);
       res.writeHead(200, {
         'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
         'Access-Control-Allow-Origin': '*'
       });
       return res.end(JSON.stringify({
         success: true,
+        countryCode: topData.countryCode || countryCode,
+        countryName: topData.countryName || 'COLOMBIA',
+        countryFlag: topData.countryFlag || '🇨🇴',
         count: (topData.tracks || []).length,
         tracks: topData.tracks || [],
         artists: topData.artists || [],

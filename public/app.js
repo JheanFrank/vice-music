@@ -434,8 +434,64 @@ const amCoverStage = document.querySelector('.am-cover-stage');
 const amCoverCard = document.getElementById('amCoverCard');
 const amCoverImg = document.getElementById('amCoverImg');
 const amMotionVideo = document.getElementById('amMotionVideo');
+const amAmbientMotionVideo = document.getElementById('amAmbientMotionVideo');
 const amCoverGlow = document.getElementById('amCoverGlow');
 let hlsMotion = null;
+const motionHlsMap = new Map();
+const motionArtworkClientCache = new Map();
+
+function destroyMotionSlot(slotKey, videoEl) {
+  if (motionHlsMap.has(slotKey)) {
+    try { motionHlsMap.get(slotKey).destroy(); } catch (_) {}
+    motionHlsMap.delete(slotKey);
+  }
+  if (videoEl) {
+    try {
+      videoEl.pause();
+      videoEl.removeAttribute('src');
+      videoEl.load();
+      videoEl.classList.add('hidden');
+    } catch (_) {}
+  }
+}
+
+function attachMotionStreamToVideo(videoEl, videoUrl, slotKey, autoPlay = true) {
+  if (!videoEl || !videoUrl) return;
+  destroyMotionSlot(slotKey, videoEl);
+  if (window.Hls && Hls.isSupported()) {
+    const h = new Hls({ enableWorker: true });
+    motionHlsMap.set(slotKey, h);
+    h.loadSource(videoUrl);
+    h.attachMedia(videoEl);
+    h.on(Hls.Events.MANIFEST_PARSED, () => {
+      if (autoPlay) videoEl.play().catch(() => {});
+    });
+  } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+    videoEl.src = videoUrl;
+    if (autoPlay) videoEl.play().catch(() => {});
+  }
+  videoEl.classList.remove('hidden');
+}
+
+async function fetchMotionArtworkCached(artist, album, title) {
+  const cleanArtist = (artist || '').split(/\s*(?:,|&|\/|\bx\b|\bft\.?|\bfeat\.?)\s*/i)[0].trim();
+  const cleanAlbum = (album || '').replace(/\s*[\(\[](?:Explicit|Deluxe|Edition|Remaster).*?[\)\]]/gi, '').trim();
+  const cleanTitle = (title || '').replace(/\s*[\(\[](?:Official|Video|Audio|Live).*?[\)\]]/gi, '').trim();
+  const cacheKey = `${cleanArtist}:::${cleanAlbum}:::${cleanTitle}`.toLowerCase();
+  if (motionArtworkClientCache.has(cacheKey)) {
+    return motionArtworkClientCache.get(cacheKey);
+  }
+  try {
+    const q = `/api/motion-artwork?artist=${encodeURIComponent(cleanArtist)}&album=${encodeURIComponent(cleanAlbum)}&title=${encodeURIComponent(cleanTitle)}`;
+    const res = await fetch(q);
+    const data = await res.json();
+    const out = (data && data.hasMotion && data.videoUrl) ? { hasMotion: true, videoUrl: data.videoUrl } : { hasMotion: false, videoUrl: null };
+    motionArtworkClientCache.set(cacheKey, out);
+    return out;
+  } catch (_) {
+    return { hasMotion: false, videoUrl: null };
+  }
+}
 const amTrackTitle = document.getElementById('amTrackTitle');
 const amTrackArtist = document.getElementById('amTrackArtist');
 const amTrackAlbum = document.getElementById('amTrackAlbum');
@@ -1978,10 +2034,11 @@ async function openAlbumDetail(albumId) {
 
     state.currentAlbum = album;
 
-    // Renderizar Hero del Álbum
+    // Renderizar Hero del Álbum (con soporte de Carátula Animada Apple Motion cuando exista)
     albumHeroContent.innerHTML = `
-      <div class="album-hero-cover-wrapper">
+      <div class="album-hero-cover-wrapper" id="albumHeroCoverBox">
         <img src="${album.coverXl}" alt="${album.title}" onerror="this.src='https://via.placeholder.com/500/1a0933/ff2a85?text=VICE'">
+        <video id="albumHeroMotionVideo" class="album-hero-motion-video hidden" autoplay loop muted playsinline></video>
       </div>
       <div class="album-hero-meta">
         <span class="album-badge-type">DISCOGRAFÍA OFICIAL MASTER</span>
@@ -2013,6 +2070,16 @@ async function openAlbumDetail(albumId) {
       showToast(`📦 Abriendo descarga del álbum completo en ZIP / FLAC para: ${album.title}`);
       window.open(album.lucidaAlbumZipUrl, '_blank');
     });
+
+    // Activar carátula de video editorial Apple Motion sobre el álbum si está disponible
+    const heroMotionVid = document.getElementById('albumHeroMotionVideo');
+    if (heroMotionVid) {
+      fetchMotionArtworkCached(album.artist, album.title, album.title).then(m => {
+        if (m.hasMotion && m.videoUrl && state.currentAlbum && state.currentAlbum.id === album.id) {
+          attachMotionStreamToVideo(heroMotionVid, m.videoUrl, 'albumHero', true);
+        }
+      });
+    }
 
     const heroArtistLink = albumHeroContent.querySelector('.album-hero-artist');
     if (heroArtistLink) {
@@ -2555,29 +2622,34 @@ async function switchArtistTab(mode, artistName, artistId) {
 
       const grid = document.createElement('div');
       grid.className = 'results-grid';
+      let shownAlbums = 8;
 
-      albums.forEach(a => {
-        const card = document.createElement('div');
-        card.className = 'album-card';
-        const cover = a.cover_xl || a.cover_big || a.cover_medium;
-        card.innerHTML = `
-          <div class="album-cover-wrapper" title="Clic para ver discografía">
-            <img src="${cover}" alt="${a.title}" class="album-cover-img" loading="lazy">
-            <div class="cover-overlay-hint"><span>💿 ABRIR ÁLBUM</span></div>
-            <div class="cover-flac-badge">1000PX HD</div>
-          </div>
-          <div class="album-info">
-            <h4 class="album-title" title="${a.title}">${a.title}</h4>
-            <p class="album-artist">${a.artist ? a.artist.name : artistName}</p>
-            <div class="album-meta">
-              <span class="album-tracks-count">${a.nb_tracks || '—'} canciones</span>
-              <span class="album-type-badge">ÁLBUM</span>
+      const renderArtistAlbumSlice = () => {
+        grid.innerHTML = '';
+        albums.slice(0, shownAlbums).forEach(a => {
+          const card = document.createElement('div');
+          card.className = 'album-card';
+          const cover = a.cover_xl || a.cover_big || a.cover_medium;
+          card.innerHTML = `
+            <div class="album-cover-wrapper" title="Clic para ver discografía">
+              <img src="${cover}" alt="${a.title}" class="album-cover-img" loading="lazy">
+              <div class="cover-overlay-hint"><span>💿 ABRIR ÁLBUM</span></div>
+              <div class="cover-flac-badge">1000PX HD</div>
             </div>
-          </div>
-        `;
-        card.addEventListener('click', () => openAlbumDetail(`deezer_${a.id}`));
-        grid.appendChild(card);
-      });
+            <div class="album-info">
+              <h4 class="album-title" title="${a.title}">${a.title}</h4>
+              <p class="album-artist">${a.artist ? a.artist.name : artistName}</p>
+              <div class="album-meta">
+                <span class="album-tracks-count">${a.nb_tracks || '—'} canciones</span>
+                <span class="album-type-badge">ÁLBUM</span>
+              </div>
+            </div>
+          `;
+          card.addEventListener('click', () => openAlbumDetail(`deezer_${a.id}`));
+          grid.appendChild(card);
+        });
+      };
+      renderArtistAlbumSlice();
 
       artistContentContainer.innerHTML = `
         <h3 style="font-family: var(--font-logo); font-style: italic; font-size: 1.3rem; margin-bottom: 0.5rem; color: #fff;">
@@ -2585,6 +2657,20 @@ async function switchArtistTab(mode, artistName, artistId) {
         </h3>
       `;
       artistContentContainer.appendChild(grid);
+      if (albums.length > shownAlbums) {
+        const moreWrap = document.createElement('div');
+        moreWrap.className = 'grid-show-more-wrap';
+        const moreBtn = document.createElement('button');
+        moreBtn.className = 'btn-show-more-grid';
+        moreBtn.textContent = 'VER MÁS ÁLBUMES +';
+        moreBtn.addEventListener('click', () => {
+          shownAlbums += 8;
+          renderArtistAlbumSlice();
+          if (shownAlbums >= albums.length) moreWrap.remove();
+        });
+        moreWrap.appendChild(moreBtn);
+        artistContentContainer.appendChild(moreWrap);
+      }
 
     } else if (mode === 'remixes') {
       const remixData = await fetchDeezerJsonp(`/search?q=${encodeURIComponent(artistName + ' remix')}&limit=25`);
@@ -4397,6 +4483,9 @@ function setPlayingState(playing) {
         amMotionVideo.play().catch(() => {});
       }
     }
+    if (amAmbientMotionVideo && !amAmbientMotionVideo.classList.contains('hidden')) {
+      amAmbientMotionVideo.play().catch(() => {});
+    }
   } else {
     iconPlay.classList.remove('hidden');
     iconPause.classList.add('hidden');
@@ -4409,6 +4498,9 @@ function setPlayingState(playing) {
     if (amMotionVideo) {
       amMotionVideo.classList.remove('auto-moving');
       amMotionVideo.pause();
+    }
+    if (amAmbientMotionVideo) {
+      amAmbientMotionVideo.pause();
     }
   }
 }
@@ -4791,8 +4883,9 @@ async function loadHomeContent() {
     let tracks = [];
     let albums = [];
     let artists = [];
+    let countryName = 'COLOMBIA';
 
-    // 1. Probar backend Render
+    // 1. Probar backend Render (detecta automáticamente el país desde el que se conecta el usuario)
     try {
       const res = await fetch('/api/top-colombia');
       const data = await res.json();
@@ -4800,10 +4893,18 @@ async function loadHomeContent() {
         tracks = data.tracks;
         artists = data.artists || [];
         albums = data.albums || [];
+        if (data.countryName) countryName = data.countryName;
       }
     } catch (e) {
       console.warn('Backend top-colombia no respondió, intentando JSONP:', e.message);
     }
+
+    const countrySpan = document.getElementById('homeCountryName');
+    const artCountrySpan = document.getElementById('homeArtistsCountryName');
+    const albCountrySpan = document.getElementById('homeAlbumsCountryName');
+    if (countrySpan) countrySpan.textContent = countryName;
+    if (artCountrySpan) artCountrySpan.textContent = countryName;
+    if (albCountrySpan) albCountrySpan.textContent = countryName;
 
     // Asegurar que nunca se filtren artistas globales en Colombia
     if (artists && artists.some(a => /drake|linkin park|taylor swift|noah kahan/i.test(a.name || ''))) {
@@ -4981,42 +5082,73 @@ async function loadHomeContent() {
       });
     }
 
-    // Renderizar Artistas Más Escuchados a Nivel Mundial & Colombia
+    // Renderizar Artistas Más Escuchados (8 balanceados en fila inicial + botón "VER MÁS ARTISTAS +")
     const homeArtistsGrid = document.getElementById('homeArtistsGrid');
+    const btnShowMoreArtists = document.getElementById('btnShowMoreArtists');
     if (homeArtistsGrid) {
-      homeArtistsGrid.innerHTML = '';
-      const topArtists = (artists && Array.isArray(artists) && artists.length > 0)
-        ? artists
-        : [
-            { name: 'Ryan Castro', picture: 'https://cdn-images.dzcdn.net/images/artist/85e4705e8cab0354605581abd89c703d/500x500-000000-80-0-0.jpg', rank: 1 },
-            { name: 'KAROL G', picture: 'https://cdn-images.dzcdn.net/images/artist/5b0aab23f8d2856951a92f3a9faf70e3/500x500-000000-80-0-0.jpg', rank: 2 },
-            { name: 'Feid', picture: 'https://cdn-images.dzcdn.net/images/artist/e629c93e03b3c225d8d52a42bae71537/500x500-000000-80-0-0.jpg', rank: 3 },
-            { name: 'Bad Bunny', picture: 'https://cdn-images.dzcdn.net/images/artist/044a3f315b041864887a8dd8709e6926/500x500-000000-80-0-0.jpg', rank: 4 },
-            { name: 'Diomedes Diaz', picture: 'https://cdn-images.dzcdn.net/images/artist/fd9922415127264b9708992d5b0908a4/500x500-000000-80-0-0.jpg', rank: 5 },
-            { name: 'Silvestre Dangond', picture: 'https://cdn-images.dzcdn.net/images/artist/615aa8dceb24854b2cfdbe6339067242/500x500-000000-80-0-0.jpg', rank: 6 },
-            { name: 'Beele', picture: 'https://cdn-images.dzcdn.net/images/artist/517e60ed50f56034769b7e845a71e35c/500x500-000000-80-0-0.jpg', rank: 7 },
-            { name: 'Shakira', picture: 'https://cdn-images.dzcdn.net/images/artist/69c569506a8ff6ab0edfecbd1adf94b0/500x500-000000-80-0-0.jpg', rank: 8 },
-            { name: 'J Balvin', picture: 'https://cdn-images.dzcdn.net/images/artist/325eaa46bc25052d0e3d549d60cc8225/500x500-000000-80-0-0.jpg', rank: 9 },
-            { name: 'Don Omar', picture: 'https://cdn-images.dzcdn.net/images/artist/3edb52cebe741e547363a093e26d4655/500x500-000000-80-0-0.jpg', rank: 10 }
-          ];
-
-      topArtists.forEach(art => {
-        const artCard = document.createElement('div');
-        artCard.className = 'artist-bubble-card';
-        artCard.title = `Ver discografía completa de ${art.name}`;
-        artCard.innerHTML = `
-          <div class="artist-bubble-avatar-wrap">
-            <img class="artist-bubble-avatar" src="${art.picture}" alt="${art.name}" loading="lazy" onerror="this.src='https://via.placeholder.com/150/1a0933/00f0ff?text=${encodeURIComponent(art.name[0])}'">
-            <span class="artist-bubble-rank">#${art.rank}</span>
-          </div>
-          <span class="artist-bubble-name">${escapeHtml(art.name)}</span>
-          <span class="artist-bubble-sub">TOP ARTIST</span>
-        `;
-        artCard.addEventListener('click', () => {
-          openArtistProfile(art.name);
-        });
-        homeArtistsGrid.appendChild(artCard);
+      const fallbackArtists = [
+        { name: 'Ryan Castro', picture: 'https://cdn-images.dzcdn.net/images/artist/85e4705e8cab0354605581abd89c703d/500x500-000000-80-0-0.jpg', rank: 1 },
+        { name: 'KAROL G', picture: 'https://cdn-images.dzcdn.net/images/artist/5b0aab23f8d2856951a92f3a9faf70e3/500x500-000000-80-0-0.jpg', rank: 2 },
+        { name: 'Feid', picture: 'https://cdn-images.dzcdn.net/images/artist/e629c93e03b3c225d8d52a42bae71537/500x500-000000-80-0-0.jpg', rank: 3 },
+        { name: 'Bad Bunny', picture: 'https://cdn-images.dzcdn.net/images/artist/044a3f315b041864887a8dd8709e6926/500x500-000000-80-0-0.jpg', rank: 4 },
+        { name: 'Diomedes Diaz', picture: 'https://cdn-images.dzcdn.net/images/artist/fd9922415127264b9708992d5b0908a4/500x500-000000-80-0-0.jpg', rank: 5 },
+        { name: 'Silvestre Dangond', picture: 'https://cdn-images.dzcdn.net/images/artist/615aa8dceb24854b2cfdbe6339067242/500x500-000000-80-0-0.jpg', rank: 6 },
+        { name: 'Beele', picture: 'https://cdn-images.dzcdn.net/images/artist/517e60ed50f56034769b7e845a71e35c/500x500-000000-80-0-0.jpg', rank: 7 },
+        { name: 'Shakira', picture: 'https://cdn-images.dzcdn.net/images/artist/69c569506a8ff6ab0edfecbd1adf94b0/500x500-000000-80-0-0.jpg', rank: 8 },
+        { name: 'J Balvin', picture: 'https://cdn-images.dzcdn.net/images/artist/325eaa46bc25052d0e3d549d60cc8225/500x500-000000-80-0-0.jpg', rank: 9 },
+        { name: 'Blessd', picture: 'https://cdn-images.dzcdn.net/images/artist/69b88c2b62f4380bce18095beb96527c/500x500-000000-80-0-0.jpg', rank: 10 },
+        { name: 'Maluma', picture: 'https://cdn-images.dzcdn.net/images/artist/88eb26f3fc30dfed7059d709876bcff2/500x500-000000-80-0-0.jpg', rank: 11 },
+        { name: 'Don Omar', picture: 'https://cdn-images.dzcdn.net/images/artist/3edb52cebe741e547363a093e26d4655/500x500-000000-80-0-0.jpg', rank: 12 }
+      ];
+      let topArtists = (artists && Array.isArray(artists) && artists.length > 0) ? [...artists] : [...fallbackArtists];
+      // Blindar foto de Blessd y evitar avatares vacíos de Deezer (/artist// o hash roto)
+      topArtists = topArtists.map(a => {
+        const nm = (a.name || '').trim().toLowerCase();
+        if (nm === 'blessd' && (!a.picture || a.picture.includes('23fc8c0353fa282b7db5b6a71eec8bce') || a.picture.includes('/artist//'))) {
+          return { ...a, id: 106632, picture: 'https://cdn-images.dzcdn.net/images/artist/69b88c2b62f4380bce18095beb96527c/500x500-000000-80-0-0.jpg' };
+        }
+        return a;
       });
+      for (const fb of fallbackArtists) {
+        if (!topArtists.some(x => (x.name || '').trim().toLowerCase() === fb.name.toLowerCase())) {
+          topArtists.push({ ...fb, rank: topArtists.length + 1 });
+        }
+      }
+
+      let visibleArtistsCount = 8;
+      const renderArtistsSlice = () => {
+        homeArtistsGrid.innerHTML = '';
+        topArtists.slice(0, visibleArtistsCount).forEach(art => {
+          const safePic = (!art.picture || art.picture.includes('/artist//') || art.picture.includes('23fc8c0353fa282b7db5b6a71eec8bce'))
+            ? `https://via.placeholder.com/150/1a0933/00f0ff?text=${encodeURIComponent(art.name[0])}`
+            : art.picture;
+          const artCard = document.createElement('div');
+          artCard.className = 'artist-bubble-card';
+          artCard.title = `Ver discografía completa de ${art.name}`;
+          artCard.innerHTML = `
+            <div class="artist-bubble-avatar-wrap">
+              <img class="artist-bubble-avatar" src="${safePic}" alt="${art.name}" loading="lazy" onerror="this.src='https://via.placeholder.com/150/1a0933/00f0ff?text=${encodeURIComponent(art.name[0])}'">
+              <span class="artist-bubble-rank">#${art.rank}</span>
+            </div>
+            <span class="artist-bubble-name">${escapeHtml(art.name)}</span>
+            <span class="artist-bubble-sub">TOP ARTIST</span>
+          `;
+          artCard.addEventListener('click', () => openArtistProfile(art.name));
+          homeArtistsGrid.appendChild(artCard);
+        });
+        if (btnShowMoreArtists) {
+          if (visibleArtistsCount < topArtists.length) {
+            btnShowMoreArtists.classList.remove('hidden');
+            btnShowMoreArtists.onclick = () => {
+              visibleArtistsCount = Math.min(topArtists.length, visibleArtistsCount + 8);
+              renderArtistsSlice();
+            };
+          } else {
+            btnShowMoreArtists.classList.add('hidden');
+          }
+        }
+      };
+      renderArtistsSlice();
     }
 
     // Auto-actualización periódica en vivo del Top 10 y Artistas (cada 5 minutos)
@@ -5030,13 +5162,14 @@ async function loadHomeContent() {
       }, 5 * 60 * 1000);
     }
 
-    // Renderizar Álbumes destacados de Colombia
+    // Renderizar Álbumes destacados (8 balanceados + botón "VER MÁS ÁLBUMES +")
+    const btnShowMoreAlbums = document.getElementById('btnShowMoreAlbums');
     if (homeTrendingGrid) {
       if (!albums || albums.length === 0) {
         const [dzBlessd, dzFeid, dzKarol] = await Promise.all([
-          fetchDeezerJsonp('/search/album?q=Blessd+SUPERSTAR&limit=2'),
-          fetchDeezerJsonp('/search/album?q=Feid+FERXXO&limit=2'),
-          fetchDeezerJsonp('/search/album?q=Karol+G&limit=2')
+          fetchDeezerJsonp('/search/album?q=Blessd+SUPERSTAR&limit=3'),
+          fetchDeezerJsonp('/search/album?q=Feid+FERXXO&limit=3'),
+          fetchDeezerJsonp('/search/album?q=Karol+G&limit=3')
         ]);
         const combo = [
           ...(dzBlessd?.data || []),
@@ -5053,34 +5186,48 @@ async function loadHomeContent() {
         }));
       }
 
-      homeTrendingGrid.innerHTML = '';
-      albums.slice(0, 6).forEach(album => {
-        const card = document.createElement('div');
-        card.className = 'album-card';
-        card.innerHTML = `
-          <div class="album-cover-wrapper" title="Clic para ver discografía">
-            <img src="${album.coverXl || 'https://via.placeholder.com/300/1a0933/ff2a85?text=VI'}" alt="${album.title}" class="album-cover-img" loading="lazy">
-            <div class="cover-flac-badge">1000PX HD</div>
-            <div class="album-hover-overlay">
-              <span class="btn-open-album-hint">VER DISCOGRAFÍA</span>
+      let visibleAlbumsCount = 8;
+      const renderHomeAlbumsSlice = () => {
+        homeTrendingGrid.innerHTML = '';
+        albums.slice(0, visibleAlbumsCount).forEach(album => {
+          const card = document.createElement('div');
+          card.className = 'album-card';
+          card.innerHTML = `
+            <div class="album-cover-wrapper" title="Clic para ver discografía">
+              <img src="${album.coverXl || 'https://via.placeholder.com/300/1a0933/ff2a85?text=VI'}" alt="${album.title}" class="album-cover-img" loading="lazy">
+              <div class="cover-flac-badge">1000PX HD</div>
+              <div class="album-hover-overlay">
+                <span class="btn-open-album-hint">VER DISCOGRAFÍA</span>
+              </div>
             </div>
-          </div>
-          <div class="album-info">
-            <h4 class="album-title" title="${album.title}">${album.title}</h4>
-            <p class="album-artist">${formatArtistPills(album.artist)}</p>
-            <div class="album-meta">
-              <span class="album-tracks-count">${album.nbTracks} canciones</span>
-              <span class="album-type-badge">ÁLBUM</span>
+            <div class="album-info">
+              <h4 class="album-title" title="${album.title}">${album.title}</h4>
+              <p class="album-artist">${formatArtistPills(album.artist)}</p>
+              <div class="album-meta">
+                <span class="album-tracks-count">${album.nbTracks} canciones</span>
+                <span class="album-type-badge">ÁLBUM</span>
+              </div>
             </div>
-          </div>
-        `;
-        card.addEventListener('click', (e) => {
-          if (e.target.closest('.artist-clickable-pill') || e.target.closest('.artist-clickable')) return;
-          openAlbumDetail(album.id);
+          `;
+          card.addEventListener('click', (e) => {
+            if (e.target.closest('.artist-clickable-pill') || e.target.closest('.artist-clickable')) return;
+            openAlbumDetail(album.id);
+          });
+          homeTrendingGrid.appendChild(card);
         });
-
-        homeTrendingGrid.appendChild(card);
-      });
+        if (btnShowMoreAlbums) {
+          if (visibleAlbumsCount < albums.length) {
+            btnShowMoreAlbums.classList.remove('hidden');
+            btnShowMoreAlbums.onclick = () => {
+              visibleAlbumsCount = Math.min(albums.length, visibleAlbumsCount + 6);
+              renderHomeAlbumsSlice();
+            };
+          } else {
+            btnShowMoreAlbums.classList.add('hidden');
+          }
+        }
+      };
+      renderHomeAlbumsSlice();
     }
 
   } catch (err) {
@@ -5240,18 +5387,9 @@ function updateAppleMusicTrackInfo(track) {
 async function fetchMotionArtwork(artist, album, title) {
   if (!amMotionVideo) return;
 
-  const cleanArtist = (artist || '').split(/[,&/]/)[0].trim();
-  const cleanAlbum = (album || '').replace(/\s*[\(\[](?:Explicit|Deluxe|Edition).*?[\)\]]/gi, '').trim();
-  const cleanTitle = (title || '').replace(/\s*[\(\[](?:Official|Video|Audio).*?[\)\]]/gi, '').trim();
-
   try {
-    const q = `/api/motion-artwork?artist=${encodeURIComponent(cleanArtist)}&album=${encodeURIComponent(cleanAlbum)}&title=${encodeURIComponent(cleanTitle)}`;
-    const res = await fetch(q);
-    const data = await res.json();
-
+    const data = await fetchMotionArtworkCached(artist, album, title);
     if (data && data.hasMotion && data.videoUrl) {
-      console.log('[Motion Artwork] Encontrado video oficial de Apple Music:', data.videoUrl);
-      
       if (hlsMotion) {
         hlsMotion.destroy();
         hlsMotion = null;
@@ -5270,6 +5408,9 @@ async function fetchMotionArtwork(artist, album, title) {
       }
 
       amMotionVideo.classList.remove('hidden');
+      if (amAmbientMotionVideo) {
+        attachMotionStreamToVideo(amAmbientMotionVideo, data.videoUrl, 'amAmbient', state.isPlaying);
+      }
       if (amCoverImg) amCoverImg.style.opacity = '0';
       return;
     }
@@ -5288,6 +5429,7 @@ async function fetchMotionArtwork(artist, album, title) {
     amMotionVideo.load();
     amMotionVideo.classList.add('hidden');
   }
+  destroyMotionSlot('amAmbient', amAmbientMotionVideo);
   if (amCoverImg) {
     amCoverImg.style.opacity = '1';
     amCoverImg.classList.add('auto-moving');
@@ -5832,32 +5974,32 @@ async function loadUserPlaylist() {
     ownerSub.textContent = `Colección sincronizada de ${username}. Desliza en 3D para reproducir.`;
   }
 
-  // 1. Obtener canciones guardadas localmente en este navegador para protegerlas siempre
+  // 1. Obtener canciones y mapa de eliminaciones con timestamp en este navegador
   const savedUserKey = `vice_playlist_${username}`;
-  const deletedUserKey = `vice_deleted_${username}`;
+  const deletedTsKey = `vice_deleted_ts_${username}`;
   let localTracks = [];
-  let deletedKeys = [];
+  let localDelMap = {};
   try {
     const saved = localStorage.getItem(savedUserKey);
     if (saved) localTracks = JSON.parse(saved);
     if (!Array.isArray(localTracks)) localTracks = [];
   } catch (_) {}
   try {
-    const delRaw = localStorage.getItem(deletedUserKey);
-    if (delRaw) deletedKeys = JSON.parse(delRaw);
-    if (!Array.isArray(deletedKeys)) deletedKeys = [];
-  } catch (_) {}
-
-  const delSet = new Set(deletedKeys.map(k => String(k).toLowerCase().trim()));
+    const delTsRaw = localStorage.getItem(deletedTsKey);
+    if (delTsRaw) localDelMap = JSON.parse(delTsRaw) || {};
+  } catch (_) {
+    localDelMap = {};
+  }
 
   function getSongKey(t) {
     if (!t) return '';
     return (t.title || '').toLowerCase().replace(/\s*[\(\[].*?[\)\]]/gi, '').trim();
   }
 
-  // 2. Consultar servidor con prevención estricta de caché
+  // 2. Consultar servidor sin caché (incluye deletedMap del servidor)
   let serverLoaded = false;
   let serverTracks = [];
+  let serverDelMap = {};
   try {
     const res = await fetch(`/api/playlist?user=${encodeURIComponent(username)}&_t=${Date.now()}`, {
       cache: 'no-store'
@@ -5867,6 +6009,7 @@ async function loadUserPlaylist() {
       const list = (data && data.success && (data.tracks || data.playlist)) ? (data.tracks || data.playlist) : null;
       if (Array.isArray(list)) {
         serverTracks = list;
+        serverDelMap = (data && data.deletedMap) ? data.deletedMap : {};
         serverLoaded = true;
       }
     }
@@ -5874,32 +6017,63 @@ async function loadUserPlaylist() {
     console.warn('No se pudo contactar al servidor para playlist (modo offline):', err);
   }
 
-  // 3. FUSIÓN INTELIGENTE BIDIRECCIONAL (SMART MERGE):
-  // NUNCA borrar canciones agregadas por el usuario, actualizando IDs oficiales y duraciones.
+  // 3. SINCRONIZACIÓN REAL ENTRE DISPOSITIVOS (PC <-> CELULAR):
+  // Prioriza el orden y catálogo del servidor, respeta eliminaciones recientes y conserva adiciones nuevas locales.
   const mergedMap = new Map();
+  const tracksToUpload = [];
+  const deletionsToSync = [];
 
-  // A) Mantener todas las pistas locales válidas que no hayan sido eliminadas por el usuario
-  for (const t of localTracks) {
-    const k = getSongKey(t);
-    if (!k || delSet.has(k)) continue;
-    mergedMap.set(k, { ...t });
-  }
+  if (serverLoaded) {
+    // A) Incorporar primero las pistas del servidor en su orden oficial
+    for (const t of serverTracks) {
+      const k = getSongKey(t);
+      if (!k) continue;
+      const srvTs = Number(t.updatedAt) || 0;
+      const locDelTs = Number(localDelMap[k]) || 0;
+      if (locDelTs > 0 && locDelTs > srvTs) {
+        // Este dispositivo eliminó la canción DESPUÉS de su última actualización en servidor
+        deletionsToSync.push(t);
+        continue;
+      }
+      if (locDelTs > 0) {
+        delete localDelMap[k]; // Limpiar tombstone obsoleto cuando PC/servidor la volvió a añadir
+      }
+      mergedMap.set(k, { ...t });
+    }
 
-  // B) Incorporar pistas del servidor actualizando videoId oficial y duración
-  for (const t of serverTracks) {
-    const k = getSongKey(t);
-    if (!k || delSet.has(k)) continue;
-    if (mergedMap.has(k)) {
-      const existing = mergedMap.get(k);
-      mergedMap.set(k, {
-        ...existing,
-        ...t,
-        cover: (t.cover && !t.cover.includes('b4bb0e181bbcaae7')) ? t.cover : existing.cover,
-        videoId: (t.title === 'No Te Hagas' && existing.videoId === 'v6ymqJGcAtI' && t.videoId) ? t.videoId : (t.videoId || t.video_id || existing.videoId || existing.video_id),
-        video_id: (t.title === 'No Te Hagas' && existing.video_id === 'v6ymqJGcAtI' && (t.videoId || t.video_id)) ? (t.videoId || t.video_id) : (t.videoId || t.video_id || existing.videoId || existing.video_id),
-        duration: (t.duration && t.duration > 30 && t.duration !== 180 && (!existing.duration || existing.duration === 180 || (t.title === 'No Te Hagas' && existing.duration === 244))) ? t.duration : ((existing.duration && existing.duration > 0) ? existing.duration : (t.duration || 0))
-      });
-    } else {
+    // B) Incorporar pistas locales que aún no estén en el servidor (solo si no fueron borradas en el servidor después)
+    for (const t of localTracks) {
+      const k = getSongKey(t);
+      if (!k) continue;
+      if (mergedMap.has(k)) {
+        const srv = mergedMap.get(k);
+        mergedMap.set(k, {
+          ...t,
+          ...srv,
+          cover: (srv.cover && !srv.cover.includes('b4bb0e181bbcaae7')) ? srv.cover : t.cover,
+          videoId: (srv.title === 'No Te Hagas' && t.videoId === 'v6ymqJGcAtI' && srv.videoId) ? srv.videoId : (srv.videoId || srv.video_id || t.videoId || t.video_id),
+          video_id: (srv.title === 'No Te Hagas' && t.video_id === 'v6ymqJGcAtI' && (srv.videoId || srv.video_id)) ? (srv.videoId || srv.video_id) : (srv.videoId || srv.video_id || t.videoId || t.video_id),
+          duration: (srv.duration && srv.duration > 30 && srv.duration !== 180 && (!t.duration || t.duration === 180 || (srv.title === 'No Te Hagas' && t.duration === 244))) ? srv.duration : ((t.duration && t.duration > 0) ? t.duration : (srv.duration || 0))
+        });
+        continue;
+      }
+      const srvDelTs = Number(serverDelMap[k]) || 0;
+      const locTs = Number(t.updatedAt) || 0;
+      if (srvDelTs > 0 && srvDelTs >= locTs) {
+        // Fue borrada desde otro dispositivo (PC o Celular): reflejar eliminación aquí también
+        continue;
+      }
+      const locDelTs = Number(localDelMap[k]) || 0;
+      if (locDelTs > locTs) continue;
+      mergedMap.set(k, { ...t });
+      tracksToUpload.push({ ...t });
+    }
+  } else {
+    for (const t of localTracks) {
+      const k = getSongKey(t);
+      if (!k) continue;
+      const locDelTs = Number(localDelMap[k]) || 0;
+      if (locDelTs > (Number(t.updatedAt) || 0)) continue;
       mergedMap.set(k, { ...t });
     }
   }
@@ -5908,15 +6082,24 @@ async function loadUserPlaylist() {
   state.userPlaylist = finalPlaylist;
   try {
     localStorage.setItem(savedUserKey, JSON.stringify(finalPlaylist));
+    localStorage.setItem(deletedTsKey, JSON.stringify(localDelMap));
   } catch (_) {}
 
-  // Si hay más canciones combinadas que en el servidor o el servidor no las tenía, sincronizar al backend
-  if (serverLoaded && finalPlaylist.length > serverTracks.length) {
+  if (serverLoaded && tracksToUpload.length > 0) {
     fetch('/api/playlist', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user: username, playlist: finalPlaylist })
+      body: JSON.stringify({ user: username, tracks: tracksToUpload, position: 'start' })
     }).catch(() => {});
+  }
+  if (serverLoaded && deletionsToSync.length > 0) {
+    deletionsToSync.forEach(dt => {
+      fetch('/api/playlist', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user: username, id: dt.id, title: dt.title, artist: dt.artist })
+      }).catch(() => {});
+    });
   }
 
   updatePlaylistBadge();
@@ -6020,10 +6203,22 @@ function renderCoverflow() {
 
     card.innerHTML = `
       <img src="${escapeHtml(track.cover || 'https://via.placeholder.com/320/1a0933/ff2a85?text=VI')}" alt="${escapeHtml(track.title)}" loading="lazy">
+      ${offset === 0 ? '<video class="coverflow-motion-video hidden" autoplay loop muted playsinline></video>' : ''}
       <div class="card-hover-overlay">
         <div class="card-play-circle">▶</div>
       </div>
     `;
+
+    if (offset === 0) {
+      const cfVid = card.querySelector('.coverflow-motion-video');
+      if (cfVid) {
+        fetchMotionArtworkCached(track.artist, track.album || track.title, track.title).then(m => {
+          if (m.hasMotion && m.videoUrl && state.activeCoverflowIndex === idx && card.isConnected) {
+            attachMotionStreamToVideo(cfVid, m.videoUrl, 'coverflowActive', true);
+          }
+        });
+      }
+    }
 
     card.addEventListener('click', () => {
       if (idx === state.activeCoverflowIndex) {
@@ -6253,6 +6448,7 @@ async function addToUserPlaylist(track) {
     return;
   }
 
+  const nowTs = Date.now();
   const playlistItem = {
     title: track.title,
     artist: track.artist || 'Artista Desconocido',
@@ -6260,17 +6456,18 @@ async function addToUserPlaylist(track) {
     preview: track.audioUrl || track.preview || '',
     album: track.album || (state.currentAlbum && state.currentAlbum.title) || 'Vice Music Single',
     duration: track.duration || 0,
-    video_id: track.videoId || ''
+    video_id: track.videoId || '',
+    updatedAt: nowTs
   };
 
-  // Si la canción estaba en la lista de eliminadas, removerla para que persista
-  const songKey = `${(track.title || '').toLowerCase().trim()}:::${(track.artist || '').toLowerCase().trim()}`;
+  // Remover tombstone previo (con timestamp) para que la adición sincronice en PC y móvil
+  const songKey = (track.title || '').toLowerCase().replace(/\s*[\(\[].*?[\)\]]/gi, '').trim();
   try {
-    const deletedUserKey = `vice_deleted_${username}`;
-    let deletedKeys = JSON.parse(localStorage.getItem(deletedUserKey) || '[]');
-    if (Array.isArray(deletedKeys) && deletedKeys.includes(songKey)) {
-      deletedKeys = deletedKeys.filter(k => k !== songKey);
-      localStorage.setItem(deletedUserKey, JSON.stringify(deletedKeys));
+    const deletedTsKey = `vice_deleted_ts_${username}`;
+    const delMap = JSON.parse(localStorage.getItem(deletedTsKey) || '{}') || {};
+    if (songKey && delMap[songKey]) {
+      delete delMap[songKey];
+      localStorage.setItem(deletedTsKey, JSON.stringify(delMap));
     }
   } catch (_) {}
 
@@ -6324,15 +6521,13 @@ async function removeFromUserPlaylist(trackOrId) {
     state.activeCoverflowIndex = Math.max(0, state.userPlaylist.length - 1);
   }
 
-  // Registrar en lista de canciones eliminadas para que NUNCA vuelvan a resucitar en sincronizaciones
-  const delKey = `${(removedTrack.title || '').toLowerCase().trim()}:::${(removedTrack.artist || '').toLowerCase().trim()}`;
+  // Registrar tombstone con timestamp en local y en servidor para sincronizar la eliminación en todos los dispositivos
+  const delKey = (removedTrack.title || '').toLowerCase().replace(/\s*[\(\[].*?[\)\]]/gi, '').trim();
   try {
-    const deletedUserKey = `vice_deleted_${username}`;
-    let deletedKeys = JSON.parse(localStorage.getItem(deletedUserKey) || '[]');
-    if (!Array.isArray(deletedKeys)) deletedKeys = [];
-    if (!deletedKeys.includes(delKey)) deletedKeys.push(delKey);
-    if (deletedKeys.length > 300) deletedKeys.shift();
-    localStorage.setItem(deletedUserKey, JSON.stringify(deletedKeys));
+    const deletedTsKey = `vice_deleted_ts_${username}`;
+    const delMap = JSON.parse(localStorage.getItem(deletedTsKey) || '{}') || {};
+    if (delKey) delMap[delKey] = Date.now();
+    localStorage.setItem(deletedTsKey, JSON.stringify(delMap));
   } catch (_) {}
 
   try {

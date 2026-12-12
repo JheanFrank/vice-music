@@ -102,6 +102,42 @@ const BAD_CHANNELS = [
   'temazos de reggaeton', 'pxxr4ever', 'uforia debut'
 ];
 
+async function fetchYtCandidatesInnerTube(queryTerm, isIsrc = false) {
+  try {
+    const r = await fetch('https://www.youtube.com/youtubei/v1/search?prettyPrint=false', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT },
+      body: JSON.stringify({
+        context: { client: { clientName: 'WEB', clientVersion: '2.20241126.01.00', hl: 'es', gl: 'CO' } },
+        query: queryTerm
+      }),
+      signal: AbortSignal.timeout(5500)
+    });
+    if (!r.ok) return [];
+    const data = await r.json();
+    const sections = data.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+    const candidates = [];
+    for (const s of sections) {
+      for (const it of (s.itemSectionRenderer?.contents || [])) {
+        const v = it.videoRenderer;
+        if (v && v.videoId && v.videoId.length === 11) {
+          const title = v.title?.runs?.[0]?.text || '';
+          const channel = v.ownerText?.runs?.[0]?.text || '';
+          const badges = v.ownerBadges?.map(b => b.metadataBadgeRenderer?.style) || [];
+          const hasAudioBadge = v.ownerBadges?.some(b => b.metadataBadgeRenderer?.icon?.iconType === 'AUDIO_BADGE') || false;
+          const isVerified = badges.some(b => b && (b.includes('VERIFIED') || b.includes('ARTIST'))) || hasAudioBadge;
+          const isTopic = channel.endsWith(' - Topic') || channel.includes('Topic');
+          const durStr = v.lengthText?.simpleText || v.thumbnailOverlays?.[0]?.thumbnailOverlayTimeStatusRenderer?.text?.simpleText || '';
+          candidates.push({ id: v.videoId, title, channel, isVerified, isTopic, hasAudioBadge, fromIsrc: isIsrc, durStr, durSec: parseDurationSec(durStr) });
+        }
+      }
+    }
+    return candidates;
+  } catch (_) {
+    return [];
+  }
+}
+
 async function fetchYtCandidates(queryTerm, isIsrc = false) {
   try {
     const ytRes = await fetch(`https://www.youtube.com/results?search_query=${encodeURIComponent(queryTerm)}`, {
@@ -113,7 +149,7 @@ async function fetchYtCandidates(queryTerm, isIsrc = false) {
     });
     const html = await ytRes.text();
     const startIdx = html.indexOf('var ytInitialData = ');
-    if (startIdx === -1) return [];
+    if (startIdx === -1) return await fetchYtCandidatesInnerTube(queryTerm, isIsrc);
     const endIdx = html.indexOf(';</script>', startIdx);
     const data = JSON.parse(html.substring(startIdx + 20, endIdx));
     const sections = data.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
@@ -135,9 +171,71 @@ async function fetchYtCandidates(queryTerm, isIsrc = false) {
         }
       }
     }
+    if (candidates.length === 0) {
+      return await fetchYtCandidatesInnerTube(queryTerm, isIsrc);
+    }
     return candidates;
   } catch (_) {
-    return [];
+    return await fetchYtCandidatesInnerTube(queryTerm, isIsrc);
+  }
+}
+
+const YT_IOS_STREAM_CACHE = new Map();
+const YT_IOS_UA = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)';
+
+async function fetchYtIosAudioUrl(videoId) {
+  if (!videoId || videoId.length !== 11) return null;
+  const cached = YT_IOS_STREAM_CACHE.get(videoId);
+  if (cached && (Date.now() - cached.ts < 75 * 60 * 1000)) {
+    return cached.data;
+  }
+  try {
+    const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': YT_IOS_UA },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'IOS',
+            clientVersion: '20.10.4',
+            deviceMake: 'Apple',
+            deviceModel: 'iPhone16,2',
+            osName: 'iPhone',
+            osVersion: '18.3.2.22D82',
+            hl: 'es',
+            gl: 'CO'
+          }
+        },
+        videoId
+      }),
+      signal: AbortSignal.timeout(6500)
+    });
+    if (!res.ok) return null;
+    const j = await res.json();
+    const status = j?.playabilityStatus?.status;
+    if (status !== 'OK') {
+      return { ok: false, status: status || 'ERR', reason: j?.playabilityStatus?.reason || '' };
+    }
+    const adaptive = j?.streamingData?.adaptiveFormats || [];
+    const audioFmts = adaptive.filter(f => (f.mimeType || '').includes('audio/') && f.url);
+    // Priorizar MP4/AAC (itag 140) para 100% compatibilidad nativa Safari/Brave iOS + desktop
+    const mp4Audio = audioFmts
+      .filter(f => (f.mimeType || '').includes('audio/mp4'))
+      .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+    const chosen = mp4Audio[0] || audioFmts.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+    if (!chosen || !chosen.url) return { ok: false, status: 'NO_FORMATS', reason: '' };
+    const payload = {
+      ok: true,
+      url: chosen.url,
+      mimeType: (chosen.mimeType || 'audio/mp4').split(';')[0],
+      itag: chosen.itag,
+      bitrate: chosen.bitrate || 128000,
+      contentLength: Number(chosen.contentLength || 0)
+    };
+    YT_IOS_STREAM_CACHE.set(videoId, { data: payload, ts: Date.now() });
+    return payload;
+  } catch (err) {
+    return { ok: false, status: 'FETCH_ERR', reason: err.message };
   }
 }
 
@@ -207,14 +305,14 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
     if (!clientId) return null;
 
     const searchQ = `${cleanTitle.replace(/\([^)]*\)/g, '').trim()} ${mainArtist}`;
-    let scRes = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(searchQ)}&client_id=${clientId}&limit=15`, {
+    let scRes = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(searchQ)}&client_id=${clientId}&limit=25`, {
       headers: { 'User-Agent': USER_AGENT },
       signal: AbortSignal.timeout(3000)
     });
     if (scRes.status === 401 || scRes.status === 403) {
       clientId = await getScClientId(true);
       if (!clientId) return null;
-      scRes = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(searchQ)}&client_id=${clientId}&limit=15`, {
+      scRes = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(searchQ)}&client_id=${clientId}&limit=25`, {
         headers: { 'User-Agent': USER_AGENT },
         signal: AbortSignal.timeout(3000)
       });
@@ -226,7 +324,7 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
     const expWords = expLow.replace(/\([^)]*\)/g, '').trim().split(/\s+/).filter(w => w.length >= 2 && !['ft', 'feat', 'el', 'la', 'de'].includes(w));
     const artistList = (artist || '').split(/\s*[x&,]\s*/i).map(normalizeStr).filter(Boolean);
     const priWords = (artistList[0] || normalizeStr(mainArtist)).split(/\s+/).filter(w => w.length >= 3);
-    const badWords = ['slowed', 'reverb', 'mashup', 'megamix', 'mix', 'dj', 'drums', 'drum', 'cover', 'karaoke', 'instrumental', 'acapella', '8d', 'sped', 'nightcore', 'remake', 'beat', 'bootleg', 'flip', 'edit', 'extended', 'intro', 'outro', 'acustico', 'acoustic', 'snippet', 'preview', 'teaser', 'tutorial', 'parodia', 'parody', 'tribute', 'pitch', 'pitched', 'live', 'en vivo', 'mp3_128k', 'free download'];
+    const badWords = ['slowed', 'reverb', 'mashup', 'megamix', 'mix', 'dj', 'drums', 'drum', 'cover', 'karaoke', 'instrumental', 'acapella', '8d', 'sped', 'nightcore', 'remake', 'beat', 'bootleg', 'flip', 'edit', 'extended', 'intro', 'outro', 'acustico', 'acoustic', 'snippet', 'preview', 'teaser', 'tutorial', 'parodia', 'parody', 'tribute', 'pitch', 'pitched', 'live', 'en vivo', 'mp3_128k', 'free download', 'ai', 'type beat', 'estilo'];
 
     let bestCandidate = null;
     let bestScore = -1;
@@ -234,7 +332,7 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
     for (const c of (scData.collection || [])) {
       if (!c || c.policy === 'SNIP' || c.snipped) continue;
       const dur = Math.round((c.duration || 0) / 1000);
-      if (Math.abs(dur - targetDur) > 4) continue;
+      if (Math.abs(dur - targetDur) > 6) continue;
 
       const tLow = normalizeStr(c.title || '');
       // Rechazar etiquetas tipo "(NO KAROL G)" o "(sin Bad Bunny)" salvo cuando esa frase pertenece al título
@@ -260,10 +358,10 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
         'ft', 'feat', 'x', 'y', 'con', 'the', 'la', 'el', 'de', 'del', 'official', 'audio', 'oficial', 'hd', 'hq', 'topic', 'remix', 'prod'
       ]);
       const extraWords = tLow.split(/\s+/).filter(w => w.length >= 3 && !allowed.has(w) && !/^\d+$/.test(w));
-      if (extraWords.length > 2) continue;
+      if (extraWords.length > 3) continue;
 
       const artistOnMeta = artistList.some(a => userLow.includes(a) || metaArtist.includes(a));
-      if (!c.user?.verified && !artistOnMeta && (c.playback_count || 0) < 100000) continue;
+      if (!c.user?.verified && !artistOnMeta && (c.playback_count || 0) < 100) continue;
 
       const transcodings = c.media?.transcodings || [];
       const hlsTc = transcodings.find(t => t.format?.protocol === 'hls' && (t.preset === 'aac_160k' || (t.format?.mime_type || '').includes('mp4'))) ||
@@ -1627,7 +1725,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.4.2', status: 'online', engine: 'Vice Music 3D Coverflow + Native HLS + Apple Motion Artwork + Cross-Device Sync' }));
+      return res.end(JSON.stringify({ version: '8.5.0', status: 'online', engine: 'Vice Music 3D Coverflow + Native IOS Audio Stream + Fullscreen Apple Motion Artwork' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT
@@ -1914,6 +2012,21 @@ const server = http.createServer(async (req, res) => {
         report.baseJsError = pErr.message;
       }
 
+      // Test cliente iOS InnerTube directo (rápido, sin base.js)
+      try {
+        const tIos = Date.now();
+        const iosRes = await fetchYtIosAudioUrl(vid);
+        report.iosInnertubeMs = Date.now() - tIos;
+        report.iosInnertube = iosRes ? { ok: iosRes.ok, status: iosRes.status, reason: iosRes.reason, mimeType: iosRes.mimeType, itag: iosRes.itag, contentLength: iosRes.contentLength } : null;
+        if (iosRes?.ok && iosRes.url) {
+          const byteChk = await fetch(iosRes.url, { headers: { 'User-Agent': YT_IOS_UA, Range: 'bytes=0-2047' }, signal: AbortSignal.timeout(4000) });
+          report.iosStreamStatus = byteChk.status;
+          report.iosStreamType = byteChk.headers.get('content-type');
+        }
+      } catch (iosErr) {
+        report.iosError = iosErr.message;
+      }
+
       // Test Invidious proxy stream (Funciona desde Render / Cloud IPs sin bloqueos)
       try {
         const invRes = await fetch(`https://yt.chocolatemoo53.com/api/v1/videos/${vid}?local=true`, {
@@ -1940,7 +2053,7 @@ const server = http.createServer(async (req, res) => {
       return res.end(JSON.stringify(report, null, 2));
     }
 
-    // 0.05 OBTENER CARÁTULA EN MOVIMIENTO OFICIAL DE APPLE MUSIC (HLS VIDEO / M3U8)
+    // 0.05 OBTENER CARÁTULA EN MOVIMIENTO OFICIAL DE APPLE MUSIC (SQUARE 1:1 + VERTICAL TALL 3:4 / M3U8)
     if (pathname === '/api/motion-artwork') {
       const artist = (reqUrl.searchParams.get('artist') || '').trim();
       const title = (reqUrl.searchParams.get('title') || '').trim();
@@ -1951,7 +2064,8 @@ const server = http.createServer(async (req, res) => {
         return res.end(JSON.stringify({ success: false, error: 'Faltan parámetros' }));
       }
 
-      const cacheKey = `${artist}::${album || title}`.toLowerCase();
+      const cleanPrimaryArtist = artist.split(/\s*(?:x|,|&|\/|\bft\.?|\bfeat\.?)\s*/i)[0].trim();
+      const cacheKey = `v2::${normalizeStr(cleanPrimaryArtist)}::${normalizeStr(album || title)}`.toLowerCase();
       if (motionArtworkCache.has(cacheKey)) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify(motionArtworkCache.get(cacheKey)));
@@ -1959,53 +2073,123 @@ const server = http.createServer(async (req, res) => {
 
       try {
         const searchTerms = [];
-        if (album) searchTerms.push(`${artist} ${album}`);
-        if (title && normalizeStr(title) !== normalizeStr(album)) searchTerms.push(`${artist} ${title}`);
-        if (searchTerms.length === 0) searchTerms.push(artist);
+        if (album) searchTerms.push(`${cleanPrimaryArtist} ${album}`);
+        if (title && normalizeStr(title) !== normalizeStr(album)) searchTerms.push(`${cleanPrimaryArtist} ${title}`);
+        if (searchTerms.length === 0) searchTerms.push(cleanPrimaryArtist || artist);
 
-        let videoUrl = null;
-        const normArtist = normalizeStr(artist);
-        const normTitle = normalizeStr(album || title);
-        const normSong = normalizeStr(title || '');
+        const normArtist = normalizeStr(cleanPrimaryArtist || artist);
+        const artistTokens = normArtist.split(/\s+/).filter(w => w.length >= 3);
+        const normAlbum = normalizeStr(album);
+        const normSong = normalizeStr(title);
+        const targetWords = [...new Set([...normAlbum.split(/\s+/), ...normSong.split(/\s+/)].filter(w => w.length >= 3 && !ARTIST_STOP_WORDS.has(w)))];
 
-        for (const term of searchTerms) {
-          if (videoUrl) break;
-          const itunesRes = await fetch(`https://itunes.apple.com/search?media=music&entity=album&limit=4&term=${encodeURIComponent(term)}`, {
-            headers: { 'User-Agent': USER_AGENT },
-            signal: AbortSignal.timeout(2500)
+        const extractAppleM3u8s = async (appleUrl) => {
+          const htmlRes = await fetch(appleUrl, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36' },
+            signal: AbortSignal.timeout(3200)
           });
-          const itunesData = await itunesRes.json();
+          if (!htmlRes.ok) return [];
+          const html = await htmlRes.text();
+          return [...new Set([...html.matchAll(/https?:\\\/\\\/mvod\.itunes\.apple\.com\\\/itunes-assets\\\/[^\s"'\\]+\.m3u8|https?:\/\/mvod\.itunes\.apple\.com\/itunes-assets\/[^\s"'\\]+\.m3u8/gi)]
+            .map(m => m[0].replace(/\\\//g, '/')))];
+        };
 
-          if (itunesData && Array.isArray(itunesData.results)) {
-            for (const item of itunesData.results) {
-              if (!item.collectionViewUrl) continue;
-              const itemArtist = normalizeStr(item.artistName || '');
-              const itemAlbum = normalizeStr(item.collectionName || '');
-              const artistMatches = !normArtist || itemArtist.includes(normArtist) || normArtist.includes(itemArtist);
-              const albumMatches = (normTitle && (itemAlbum.includes(normTitle) || normTitle.includes(itemAlbum))) ||
-                                   (normSong && (itemAlbum.includes(normSong) || normSong.includes(itemAlbum)));
-              if (!artistMatches && !albumMatches) continue;
+        let m3u8Candidates = [];
+        const checkedUrls = new Set();
 
-              try {
-                const htmlRes = await fetch(item.collectionViewUrl, {
-                  headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36' },
-                  signal: AbortSignal.timeout(3000)
-                });
-                const html = await htmlRes.text();
-                const matches = html.match(/https:\/\/mvod\.itunes\.apple\.com\/itunes-assets\/[^\s\"']+\.m3u8/gi);
-                if (matches && matches.length > 0) {
-                  videoUrl = matches[0];
-                  break;
-                }
-              } catch (_) {}
-            }
+        // 1. iTunes Search explicit=Yes (entity=song encuentra álbumes explícitos que entity=album omite como Un Verano Sin Ti / MAÑANA SERÁ BONITO / FERXXOCALIPSIS)
+        for (const term of searchTerms) {
+          if (m3u8Candidates.length > 0) break;
+          const [songRes, albRes] = await Promise.all([
+            fetch(`https://itunes.apple.com/search?media=music&entity=song&explicit=Yes&limit=8&term=${encodeURIComponent(term)}`, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(2500) }).then(r => r.json()).catch(() => null),
+            fetch(`https://itunes.apple.com/search?media=music&entity=album&explicit=Yes&limit=6&term=${encodeURIComponent(term)}`, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(2500) }).then(r => r.json()).catch(() => null)
+          ]);
+          const combined = [...(songRes?.results || []), ...(albRes?.results || [])];
+          for (const item of combined) {
+            const rawUrl = item.collectionViewUrl || item.trackViewUrl;
+            if (!rawUrl) continue;
+            const cleanAlbumPageUrl = rawUrl.split('?')[0];
+            if (checkedUrls.has(cleanAlbumPageUrl)) continue;
+            const itemArtist = normalizeStr(item.artistName || '');
+            const itemAlb = normalizeStr(item.collectionName || '');
+            const itemTrk = normalizeStr(item.trackName || '');
+            const artistMatches = !artistTokens.length || artistTokens.some(t => itemArtist.includes(t));
+            if (!artistMatches) continue;
+            const titleMatches = !targetWords.length || targetWords.some(w => itemAlb.includes(w) || itemTrk.includes(w));
+            if (!titleMatches) continue;
+            checkedUrls.add(cleanAlbumPageUrl);
+            try {
+              const found = await extractAppleM3u8s(cleanAlbumPageUrl);
+              if (found.length > 0) {
+                m3u8Candidates = found;
+                break;
+              }
+            } catch (_) {}
           }
         }
 
+        // 2. Apple Music Web Search fallback (cuando iTunes Search no indexa el álbum exacto)
+        if (m3u8Candidates.length === 0) {
+          for (const term of searchTerms.slice(0, 2)) {
+            if (m3u8Candidates.length > 0) break;
+            try {
+              const sHtml = await fetch(`https://music.apple.com/us/search?term=${encodeURIComponent(term)}`, {
+                headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' },
+                signal: AbortSignal.timeout(3000)
+              }).then(r => r.text());
+              const albUrls = [...new Set([...sHtml.matchAll(/https:\/\/music\.apple\.com\/us\/album\/[^"\\]+\/\d+/g)].map(m => m[0]))];
+              for (const albUrl of albUrls.slice(0, 3)) {
+                if (checkedUrls.has(albUrl)) continue;
+                const slugNorm = normalizeStr(decodeURIComponent(albUrl));
+                if (targetWords.length && !targetWords.some(w => slugNorm.includes(w))) continue;
+                checkedUrls.add(albUrl);
+                // Validar que la página realmente pertenece al artista solicitado
+                const html = await fetch(albUrl, {
+                  headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' },
+                  signal: AbortSignal.timeout(3200)
+                }).then(r => r.text()).catch(() => '');
+                const pageTitle = normalizeStr(html.match(/<title>([^<]+)<\/title>/i)?.[1] || '');
+                if (artistTokens.length && !artistTokens.some(t => pageTitle.includes(t))) continue;
+                const found = [...new Set([...html.matchAll(/https?:\\\/\\\/mvod\.itunes\.apple\.com\\\/itunes-assets\\\/[^\s"'\\]+\.m3u8|https?:\/\/mvod\.itunes\.apple\.com\/itunes-assets\/[^\s"'\\]+\.m3u8/gi)]
+                  .map(m => m[0].replace(/\\\//g, '/')))];
+                if (found.length > 0) {
+                  m3u8Candidates = found;
+                  break;
+                }
+              }
+            } catch (_) {}
+          }
+        }
+
+        // 3. Clasificar Square (1:1) vs Vertical Portrait Tall (3:4 / 9:16) leyendo los RESOLUTION de los m3u8 maestros
+        let squareVideoUrl = null;
+        let tallVideoUrl = null;
+        if (m3u8Candidates.length === 1) {
+          squareVideoUrl = m3u8Candidates[0];
+          tallVideoUrl = m3u8Candidates[0];
+        } else if (m3u8Candidates.length > 1) {
+          const parsedShapes = await Promise.all(m3u8Candidates.slice(0, 3).map(async (u) => {
+            try {
+              const txt = await fetch(u, { signal: AbortSignal.timeout(1800) }).then(r => r.text());
+              const m = txt.match(/RESOLUTION=(\d+)x(\d+)/);
+              if (m) {
+                const w = Number(m[1]), h = Number(m[2]);
+                return { u, isTall: h > w };
+              }
+            } catch (_) {}
+            return { u, isTall: false };
+          }));
+          squareVideoUrl = parsedShapes.find(x => !x.isTall)?.u || parsedShapes[0].u;
+          tallVideoUrl = parsedShapes.find(x => x.isTall)?.u || squareVideoUrl;
+        }
+
+        const primaryVideoUrl = squareVideoUrl || tallVideoUrl || null;
         const result = {
           success: true,
-          hasMotion: !!videoUrl,
-          videoUrl: videoUrl || null
+          hasMotion: !!primaryVideoUrl,
+          videoUrl: primaryVideoUrl,
+          squareVideoUrl: squareVideoUrl || primaryVideoUrl,
+          tallVideoUrl: tallVideoUrl || primaryVideoUrl
         };
 
         motionArtworkCache.set(cacheKey, result);
@@ -2245,7 +2429,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    // 0.15 STREAM DE AUDIO NATIVO CONTINUO (Background Audio / Pantalla Apagada / HTTP Range 206)
+    // 0.15 STREAM DE AUDIO NATIVO CONTINUO (Cliente iOS MP4/AAC + Pass-through HTTP Range 206 para Background Audio / Pantalla Apagada)
     if (pathname === '/api/stream-live') {
       const vId = (reqUrl.searchParams.get('v') || reqUrl.searchParams.get('videoId') || '').trim();
       if (!vId) {
@@ -2255,13 +2439,9 @@ const server = http.createServer(async (req, res) => {
 
       const safeVId = vId.replace(/[^a-zA-Z0-9_-]/g, '');
       const cacheDir = path.join(__dirname, '.audio_cache');
-      if (!fs.existsSync(cacheDir)) {
-        try { fs.mkdirSync(cacheDir, { recursive: true }); } catch (_) {}
-      }
       const cacheFile = path.join(cacheDir, `${safeVId}.mp3`);
 
-      // 1. Si el archivo ya está en caché y completo, servirlo con soporte completo de HTTP Range (206)
-      // Permite que iOS Safari y Android almacenen en búfer toda la canción y continúen con la pantalla apagada
+      // 1. Si el archivo ya está en caché en disco, servir con HTTP Range 206
       if (fs.existsSync(cacheFile)) {
         try {
           const stat = fs.statSync(cacheFile);
@@ -2270,36 +2450,65 @@ const server = http.createServer(async (req, res) => {
             const range = req.headers.range;
             if (range) {
               const parts = range.replace(/bytes=/, '').split('-');
-              const start = parseInt(parts[0], 10);
+              const start = parseInt(parts[0], 10) || 0;
               const end = parts[1] ? parseInt(parts[1], 10) : total - 1;
-              const chunksize = (end - start) + 1;
               res.writeHead(206, {
                 'Content-Range': `bytes ${start}-${end}/${total}`,
                 'Accept-Ranges': 'bytes',
-                'Content-Length': chunksize,
+                'Content-Length': (end - start) + 1,
                 'Content-Type': 'audio/mpeg',
                 'Access-Control-Allow-Origin': '*',
                 'Cache-Control': 'public, max-age=86400'
               });
               fs.createReadStream(cacheFile, { start, end }).pipe(res);
               return;
-            } else {
-              res.writeHead(200, {
-                'Content-Length': total,
-                'Accept-Ranges': 'bytes',
-                'Content-Type': 'audio/mpeg',
-                'Access-Control-Allow-Origin': '*',
-                'Cache-Control': 'public, max-age=86400'
-              });
-              fs.createReadStream(cacheFile).pipe(res);
-              return;
             }
+            res.writeHead(200, {
+              'Content-Length': total,
+              'Accept-Ranges': 'bytes',
+              'Content-Type': 'audio/mpeg',
+              'Access-Control-Allow-Origin': '*',
+              'Cache-Control': 'public, max-age=86400'
+            });
+            fs.createReadStream(cacheFile).pipe(res);
+            return;
           }
         } catch (_) {}
       }
 
       try {
-        const stream = ytdlInstance.download(vId, {
+        // 2. Motor Primario Ultra-Rápido: Cliente iOS InnerTube (audio/mp4 130kbps + HTTP Range 206 nativo para iPhone Safari/Brave)
+        const iosInfo = await fetchYtIosAudioUrl(safeVId);
+        if (iosInfo && iosInfo.ok && iosInfo.url) {
+          const fwdHeaders = { 'User-Agent': YT_IOS_UA };
+          if (req.headers.range) fwdHeaders.Range = req.headers.range;
+          const upRes = await fetch(iosInfo.url, { headers: fwdHeaders, signal: AbortSignal.timeout(25000) });
+          if (upRes.ok && upRes.body) {
+            const outHeaders = {
+              'Content-Type': upRes.headers.get('content-type') || iosInfo.mimeType || 'audio/mp4',
+              'Accept-Ranges': upRes.headers.get('accept-ranges') || 'bytes',
+              'Access-Control-Allow-Origin': '*',
+              'Cache-Control': 'public, max-age=1800'
+            };
+            const cr = upRes.headers.get('content-range');
+            const cl = upRes.headers.get('content-length');
+            if (cr) outHeaders['Content-Range'] = cr;
+            if (cl) outHeaders['Content-Length'] = cl;
+            res.writeHead(upRes.status, outHeaders);
+            const nodeStream = Readable.fromWeb(upRes.body);
+            nodeStream.pipe(res);
+            req.on('close', () => { try { nodeStream.destroy(); } catch (_) {} });
+            return;
+          }
+          // Invalidar cache si expiró la URL firmada
+          if (upRes.status === 403 || upRes.status === 410) {
+            YT_IOS_STREAM_CACHE.delete(safeVId);
+          }
+        }
+
+        // 3. Fallback rápido: YTDL VisionOS únicamente (sin esperar 45s en Mweb solver)
+        const fastVisionYtdl = new Ytdl({ clients: [Client.VisionOS] });
+        const stream = fastVisionYtdl.download(safeVId, {
           filter: (f) => f.itag === 140 || (f.hasAudio && !f.hasVideo),
           quality: 'highestaudio'
         });
@@ -2311,35 +2520,28 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, {
               'Content-Type': 'audio/mp4',
               'Access-Control-Allow-Origin': '*',
-              'Cache-Control': 'public, max-age=86400',
+              'Cache-Control': 'public, max-age=1800',
               'Accept-Ranges': 'none'
             });
           }
           res.write(chunk);
         });
-
-        stream.on('end', () => {
-          res.end();
-        });
-
+        stream.on('end', () => res.end());
         stream.on('error', (err) => {
-          console.warn('[Stream-Live Error]:', err.message);
+          console.warn('[Stream-Live VisionOS Error]:', err.message);
           if (!headersSent) {
-            res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-            res.end(JSON.stringify({ error: err.message }));
+            res.writeHead(502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+            res.end(JSON.stringify({ error: err.message, iosStatus: iosInfo?.status || null }));
           } else {
             res.end();
           }
         });
-
-        req.on('close', () => {
-          try { stream.destroy(); } catch (_) {}
-        });
+        req.on('close', () => { try { stream.destroy(); } catch (_) {} });
         return;
       } catch (err) {
         console.error('[Stream Live] Error:', err.message);
         if (!res.headersSent) {
-          res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+          res.writeHead(502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
           res.end(JSON.stringify({ error: err.message }));
         }
       }

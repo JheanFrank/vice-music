@@ -485,11 +485,18 @@ async function fetchMotionArtworkCached(artist, album, title) {
     const q = `/api/motion-artwork?artist=${encodeURIComponent(cleanArtist)}&album=${encodeURIComponent(cleanAlbum)}&title=${encodeURIComponent(cleanTitle)}`;
     const res = await fetch(q);
     const data = await res.json();
-    const out = (data && data.hasMotion && data.videoUrl) ? { hasMotion: true, videoUrl: data.videoUrl } : { hasMotion: false, videoUrl: null };
+    const out = (data && data.hasMotion && data.videoUrl)
+      ? {
+          hasMotion: true,
+          videoUrl: data.squareVideoUrl || data.videoUrl,
+          squareVideoUrl: data.squareVideoUrl || data.videoUrl,
+          tallVideoUrl: data.tallVideoUrl || data.videoUrl
+        }
+      : { hasMotion: false, videoUrl: null, squareVideoUrl: null, tallVideoUrl: null };
     motionArtworkClientCache.set(cacheKey, out);
     return out;
   } catch (_) {
-    return { hasMotion: false, videoUrl: null };
+    return { hasMotion: false, videoUrl: null, squareVideoUrl: null, tallVideoUrl: null };
   }
 }
 const amTrackTitle = document.getElementById('amTrackTitle');
@@ -3154,24 +3161,26 @@ async function prewarmTrackVideoIds(tracks) {
   }
 }
 
-// INICIAR REPRODUCCIÓN NATIVA HTML5 (Audio Hi-Fi HLS / Progressive -> funciona con pantalla apagada, background móvil y Crossfade 10s)
-function startNativeStreamPlayback(scAudio, trackObj, requestId) {
+// INICIAR REPRODUCCIÓN NATIVA HTML5 (Audio Hi-Fi SoundCloud o Stream Directo MP4/AAC -> funciona con pantalla apagada, background móvil y Crossfade 10s)
+function startNativeStreamPlayback(scAudio, trackObj, requestId, options = {}) {
   if (!scAudio || (!scAudio.hlsUrl && !scAudio.progUrl) || !state.activeAudio) return false;
   if (requestId !== currentPlayRequestId) return true;
 
+  const isLiveProxy = !!(scAudio.progUrl && scAudio.progUrl.startsWith('/api/stream-live'));
   if (ytPlayer && typeof ytPlayer.pauseVideo === 'function') {
     try { ytPlayer.pauseVideo(); } catch (_) {}
   }
   stopYtProgress();
 
   state.playbackSource = 'full_stream';
+  trackObj._triedLiveFallback = isLiveProxy;
   if (scAudio.duration > 30) {
     trackObj.duration = scAudio.duration;
     if (state.currentTrack) state.currentTrack.duration = scAudio.duration;
     if (totalTimeLabel) totalTimeLabel.innerText = formatTime(scAudio.duration);
   }
   if (playerModeBadge) {
-    playerModeBadge.innerText = '🎧 AUDIO HI-FI OFICIAL';
+    playerModeBadge.innerText = isLiveProxy ? '🎧 AUDIO COMPLETO NATIVO' : '🎧 AUDIO HI-FI OFICIAL';
     playerModeBadge.className = 'spec-pill gold';
   }
 
@@ -3180,35 +3189,58 @@ function startNativeStreamPlayback(scAudio, trackObj, requestId) {
   audioEl.loop = false;
   audioEl.playbackRate = state.currentSpeed || 1;
 
+  let stallTimer = null;
+  let fallbackTriggered = false;
+  const triggerFallbackOnce = (reason) => {
+    if (fallbackTriggered || requestId !== currentPlayRequestId) return;
+    fallbackTriggered = true;
+    if (stallTimer) clearTimeout(stallTimer);
+    if (isLiveProxy && trackObj.videoId) {
+      console.warn('[Native Live Fallback -> YT]', reason);
+      startYtFallbackForTrack(trackObj, requestId);
+    } else if (!isLiveProxy && trackObj.videoId && !trackObj._triedLiveFallback) {
+      trackObj._triedLiveFallback = true;
+      startNativeStreamPlayback({ progUrl: `/api/stream-live?v=${trackObj.videoId}`, duration: trackObj.duration || 0 }, trackObj, requestId);
+    } else if (trackObj.videoId) {
+      startYtFallbackForTrack(trackObj, requestId);
+    }
+  };
+
+  if (isLiveProxy) {
+    const onStarted = () => { if (stallTimer) clearTimeout(stallTimer); };
+    audioEl.addEventListener('playing', onStarted, { once: true });
+    stallTimer = setTimeout(() => {
+      if (requestId === currentPlayRequestId && state.playbackSource === 'full_stream' && (audioEl.paused || audioEl.readyState < 2)) {
+        audioEl.removeEventListener('playing', onStarted);
+        triggerFallbackOnce('Timeout 5s en stream-live');
+      }
+    }, 5200);
+  }
+
   attachAudioStream(
     audioEl,
     scAudio,
     () => {
-      if (requestId !== currentPlayRequestId) return;
+      if (requestId !== currentPlayRequestId || fallbackTriggered) return;
       audioEl.volume = 1;
       audioEl.playbackRate = state.currentSpeed || 1;
       audioEl.play().then(() => {
-        if (requestId !== currentPlayRequestId) return;
+        if (stallTimer) clearTimeout(stallTimer);
+        if (requestId !== currentPlayRequestId || fallbackTriggered) return;
         setPlayingState(true);
         updateMediaSession(trackObj);
         setTimeout(() => {
           if (requestId === currentPlayRequestId && state.currentTrack) updateMediaSession(state.currentTrack);
         }, 450);
-        if (scAudio.duration > 30) updateMediaSessionPosition(0, scAudio.duration);
-        showToast(`🎧 Reproduciendo Hi-Fi: ${trackObj.title}`);
+        if (trackObj.duration > 30) updateMediaSessionPosition(0, trackObj.duration);
+        showToast(isLiveProxy ? `🎧 Audio completo: ${trackObj.title}` : `🎧 Reproduciendo Hi-Fi: ${trackObj.title}`);
         setTimeout(prefetchNextTrack, 1200);
       }).catch((playErr) => {
-        console.warn('[Native Stream play blocked/err]', playErr);
-        if (requestId === currentPlayRequestId && trackObj.videoId) {
-          startYtFallbackForTrack(trackObj, requestId);
-        }
+        triggerFallbackOnce(playErr?.message || 'play blocked');
       });
     },
     (err) => {
-      console.warn('[Native Stream load err]', err);
-      if (requestId === currentPlayRequestId && trackObj.videoId) {
-        startYtFallbackForTrack(trackObj, requestId);
-      }
+      triggerFallbackOnce(err?.message || 'stream error');
     },
     { immediate: true }
   );
@@ -3408,7 +3440,8 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
         }
       }
     }
-    startYtFallbackForTrack(trackObj, thisRequestId);
+    // Intentar primero reproductor nativo HTML5 MP4 (/api/stream-live) para background / pantalla apagada
+    startNativeStreamPlayback({ progUrl: `/api/stream-live?v=${trackObj.videoId}`, duration: trackObj.duration || 0 }, trackObj, thisRequestId);
     return;
   }
 
@@ -3483,10 +3516,9 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
         return;
       }
 
-      // Fallback YouTube Oficial verificado (CERO previews de 30s)
+      // Si no hay SoundCloud Hi-Fi, intentar primero stream nativo HTML5 MP4 (/api/stream-live) con respaldo automático a YouTube
       if (data.videoId) {
-        startYtFallbackForTrack(trackObj, thisRequestId);
-        showToast(`🎧 Reproduciendo completa: ${title}`);
+        startNativeStreamPlayback({ progUrl: `/api/stream-live?v=${data.videoId}`, duration: trackObj.duration || 0 }, trackObj, thisRequestId);
         return;
       }
     }
@@ -5405,22 +5437,26 @@ async function fetchMotionArtwork(artist, album, title) {
         hlsMotion = null;
       }
 
+      const squareUrl = data.squareVideoUrl || data.videoUrl;
+      const fullScreenUrl = data.tallVideoUrl || data.videoUrl;
+
       if (window.Hls && Hls.isSupported()) {
         hlsMotion = new Hls({ enableWorker: true });
-        hlsMotion.loadSource(data.videoUrl);
+        hlsMotion.loadSource(squareUrl);
         hlsMotion.attachMedia(amMotionVideo);
         hlsMotion.on(Hls.Events.MANIFEST_PARSED, () => {
           if (state.isPlaying) amMotionVideo.play().catch(() => {});
         });
       } else if (amMotionVideo.canPlayType('application/vnd.apple.mpegurl')) {
-        amMotionVideo.src = data.videoUrl;
+        amMotionVideo.src = squareUrl;
         if (state.isPlaying) amMotionVideo.play().catch(() => {});
       }
 
       amMotionVideo.classList.remove('hidden');
       if (amAmbientMotionVideo) {
-        attachMotionStreamToVideo(amAmbientMotionVideo, data.videoUrl, 'amAmbient', state.isPlaying);
+        attachMotionStreamToVideo(amAmbientMotionVideo, fullScreenUrl, 'amAmbient', state.isPlaying);
       }
+      if (appleMusicModal) appleMusicModal.classList.add('has-motion-fullscreen');
       if (amCoverImg) amCoverImg.style.opacity = '0';
       return;
     }
@@ -5428,7 +5464,8 @@ async function fetchMotionArtwork(artist, album, title) {
     console.warn('Error cargando motion artwork:', err.message);
   }
 
-  // Fallback: Modo Carátula en Movimiento Autónomo 3D
+  // Fallback: Modo Carátula Normal HD 1000px
+  if (appleMusicModal) appleMusicModal.classList.remove('has-motion-fullscreen');
   if (hlsMotion) {
     hlsMotion.destroy();
     hlsMotion = null;

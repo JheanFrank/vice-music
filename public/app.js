@@ -5219,7 +5219,7 @@ async function loadHomeContent() {
           if (visibleAlbumsCount < albums.length) {
             btnShowMoreAlbums.classList.remove('hidden');
             btnShowMoreAlbums.onclick = () => {
-              visibleAlbumsCount = Math.min(albums.length, visibleAlbumsCount + 6);
+              visibleAlbumsCount = Math.min(albums.length, visibleAlbumsCount + 8);
               renderHomeAlbumsSlice();
             };
           } else {

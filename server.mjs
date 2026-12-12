@@ -1250,13 +1250,18 @@ async function getTopByCountry(countryCode = 'CO') {
         if (artChart && Array.isArray(artChart.data) && artChart.data.length > 0) {
           const isUsLeakOnLatam = cfg.code !== 'US' && artChart.data.slice(0, 6).some(a => /drake|linkin park|taylor swift|noah kahan|olivia rodrigo/i.test(a.name));
           if (!isUsLeakOnLatam) {
-            artChart.data.slice(0, 24).forEach(a => pushArtist({
-              id: a.id,
-              name: a.name,
-              picture: a.picture_xl || a.picture_big || a.picture_medium,
-              link: a.link,
-              nbFans: a.nb_fan || null
-            }));
+            const noiseRe = cfg.code === 'CO'
+              ? /^(v|mariah carey|drake|linkin park|taylor swift|noah kahan|olivia rodrigo|ya ice dilan|koddy g|køddy g|lenin ramirez)$/i
+              : /^(v|mariah carey)$/i;
+            artChart.data.slice(0, 24)
+              .filter(a => !noiseRe.test(normalizeStr(a.name)))
+              .forEach(a => pushArtist({
+                id: a.id,
+                name: a.name,
+                picture: a.picture_xl || a.picture_big || a.picture_medium,
+                link: a.link,
+                nbFans: a.nb_fan || null
+              }));
           }
         }
       }
@@ -1277,18 +1282,18 @@ async function getTopByCountry(countryCode = 'CO') {
       console.warn('Chart de artistas fallback:', artErr.message);
     }
 
-    // Completar con referentes curados reales (Blessd ID 106632 verificado + top latinos) para tener siempre 16-24 disponibles
+    // Completar y garantizar referentes curados (Blessd ID 106632 verificado + top latinos) dentro de los primeros 16
     const curatedTop = [
       { id: 13915127, name: 'Ryan Castro', picture: KNOWN_ARTIST_PICTURES['ryan castro'] },
       { id: 4894676, name: 'KAROL G', picture: KNOWN_ARTIST_PICTURES['karol g'] },
       { id: 1166311, name: 'Feid', picture: KNOWN_ARTIST_PICTURES['feid'] },
       { id: 10583405, name: 'Bad Bunny', picture: KNOWN_ARTIST_PICTURES['bad bunny'] },
+      { id: 106632, name: 'Blessd', picture: KNOWN_ARTIST_PICTURES['blessd'] },
       { id: 74614, name: 'Diomedes Diaz', picture: KNOWN_ARTIST_PICTURES['diomedes diaz'] },
       { id: 388172, name: 'Silvestre Dangond', picture: KNOWN_ARTIST_PICTURES['silvestre dangond'] },
       { id: 64790472, name: 'Beele', picture: KNOWN_ARTIST_PICTURES['beele'] },
       { id: 160, name: 'Shakira', picture: KNOWN_ARTIST_PICTURES['shakira'] },
       { id: 574229, name: 'J Balvin', picture: KNOWN_ARTIST_PICTURES['j balvin'] },
-      { id: 106632, name: 'Blessd', picture: KNOWN_ARTIST_PICTURES['blessd'] },
       { id: 1471894, name: 'Maluma', picture: KNOWN_ARTIST_PICTURES['maluma'] },
       { id: 4050205, name: 'Don Omar', picture: KNOWN_ARTIST_PICTURES['don omar'] },
       { id: 7300592, name: 'Manuel Turizo', picture: '' },
@@ -1296,14 +1301,34 @@ async function getTopByCountry(countryCode = 'CO') {
       { id: 13205042, name: 'Ovy On The Drums', picture: '' },
       { id: 58399372, name: 'Kapo', picture: '' }
     ];
-    for (const cArt of curatedTop) {
-      if (artists.length >= 16) break;
-      pushArtist(cArt);
+    if (cfg.code === 'CO') {
+      const existingNorms = new Set(artists.map(a => normalizeStr(a.name)));
+      const missingPillars = curatedTop.slice(0, 12).filter(c => !existingNorms.has(normalizeStr(c.name)));
+      if (missingPillars.length > 0) {
+        const merged = [];
+        const seenMerged = new Set();
+        const addUnique = (obj) => {
+          const nk = normalizeStr(obj?.name || '');
+          if (!nk || seenMerged.has(nk)) return;
+          seenMerged.add(nk);
+          merged.push({ ...obj, rank: merged.length + 1, type: 'artist' });
+        };
+        artists.slice(0, 6).forEach(addUnique);
+        missingPillars.forEach(addUnique);
+        artists.slice(6).forEach(addUnique);
+        curatedTop.forEach(c => { if (merged.length < 24) addUnique(c); });
+        artists = merged;
+      }
+    } else {
+      for (const cArt of curatedTop) {
+        if (artists.length >= 24) break;
+        pushArtist(cArt);
+      }
     }
 
     artists = await ensureValidArtistPictures(artists.slice(0, 24));
 
-    // Álbumes y Sencillos Populares del país (hasta 18 para "Ver más álbumes")
+    // Álbumes y Sencillos Populares del país (multiplos de 8 hasta 24 para "Ver más álbumes")
     let albums = [];
     const seenAlb = new Set();
     if (plData && plData.tracks && Array.isArray(plData.tracks.data)) {
@@ -1322,12 +1347,12 @@ async function getTopByCountry(countryCode = 'CO') {
             lucidaUrl: `https://lucida.to/?url=${encodeURIComponent(`https://www.deezer.com/album/${t.album.id}`)}`,
             source: 'deezer'
           });
-          if (albums.length >= 18) break;
+          if (albums.length >= 24) break;
         }
       }
     }
 
-    if (albums.length < 12) {
+    if (albums.length < 16) {
       const extraQueries = artists.slice(0, 4).map(a => a.name);
       const extraResults = await Promise.all(extraQueries.map(q => fetchDeezer(`/search/album?q=${encodeURIComponent(q)}&limit=4`)));
       for (const albRes of extraResults) {
@@ -1347,11 +1372,11 @@ async function getTopByCountry(countryCode = 'CO') {
                 lucidaUrl: `https://lucida.to/?url=${encodeURIComponent(a.link || `https://www.deezer.com/album/${a.id}`)}`,
                 source: 'deezer'
               });
-              if (albums.length >= 18) break;
+              if (albums.length >= 24) break;
             }
           }
         }
-        if (albums.length >= 18) break;
+        if (albums.length >= 24) break;
       }
     }
 
@@ -1582,7 +1607,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.4.0', status: 'online', engine: 'Vice Music 3D Coverflow + Native HLS + Apple Motion Artwork + Cross-Device Sync' }));
+      return res.end(JSON.stringify({ version: '8.4.1', status: 'online', engine: 'Vice Music 3D Coverflow + Native HLS + Apple Motion Artwork + Cross-Device Sync' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT

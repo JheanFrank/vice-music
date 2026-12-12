@@ -31,6 +31,9 @@ const state = {
   selectedTracks: new Map() // key -> track object
 };
 
+const IS_MOBILE_WEBKIT = /iPad|iPhone|iPod|Android/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+let serverStreamLiveDisabled = false;
+
 const rawAudioA = document.getElementById('audioElementA') || document.getElementById('audioElement');
 const rawAudioB = document.getElementById('audioElementB');
 state.audioA = rawAudioA;
@@ -2950,7 +2953,9 @@ function attachAudioStream(audioEl, streamInfo, onReady, onErr, options = {}) {
     audioEl.removeEventListener('canplay', audioEl._streamCanPlayHandler);
     audioEl._streamCanPlayHandler = null;
   }
-  try { audioEl.pause(); } catch (_) {}
+  if (!options.keepAudioSession) {
+    try { audioEl.pause(); } catch (_) {}
+  }
 
   const hlsUrl = typeof streamInfo === 'string' ? (streamInfo.includes('.m3u8') ? streamInfo : null) : streamInfo.hlsUrl;
   const directUrl = typeof streamInfo === 'string' ? (streamInfo.includes('.m3u8') ? null : streamInfo) : (streamInfo.progUrl || null);
@@ -3195,12 +3200,13 @@ function startNativeStreamPlayback(scAudio, trackObj, requestId, options = {}) {
     if (fallbackTriggered || requestId !== currentPlayRequestId) return;
     fallbackTriggered = true;
     if (stallTimer) clearTimeout(stallTimer);
+    if (isLiveProxy) serverStreamLiveDisabled = true;
     if (isLiveProxy && trackObj.videoId) {
       console.warn('[Native Live Fallback -> YT]', reason);
       startYtFallbackForTrack(trackObj, requestId);
-    } else if (!isLiveProxy && trackObj.videoId && !trackObj._triedLiveFallback) {
+    } else if (!isLiveProxy && trackObj.videoId && !trackObj._triedLiveFallback && !serverStreamLiveDisabled) {
       trackObj._triedLiveFallback = true;
-      startNativeStreamPlayback({ progUrl: `/api/stream-live?v=${trackObj.videoId}`, duration: trackObj.duration || 0 }, trackObj, requestId);
+      startNativeStreamPlayback({ progUrl: `/api/stream-live?v=${trackObj.videoId}`, duration: trackObj.duration || 0 }, trackObj, requestId, options);
     } else if (trackObj.videoId) {
       startYtFallbackForTrack(trackObj, requestId);
     }
@@ -3242,7 +3248,7 @@ function startNativeStreamPlayback(scAudio, trackObj, requestId, options = {}) {
     (err) => {
       triggerFallbackOnce(err?.message || 'stream error');
     },
-    { immediate: true }
+    { immediate: true, keepAudioSession: !!options.keepAudioSession }
   );
   return true;
 }
@@ -3296,13 +3302,14 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
     try { state.fadeAudio.pause(); state.fadeAudio.removeAttribute('src'); } catch (_) {}
   }
 
-  // Pausar audio anterior y detener timers inmediatamente para evitar saltos en la barra de progreso
+  // Conservar sesión de audio hardware en iOS/móvil al pasar a la siguiente pista nativa con pantalla apagada
+  const willKeepIosNativeSession = IS_MOBILE_WEBKIT && state.playbackSource === 'full_stream';
   stopYtProgress();
   if (ytPlayer && typeof ytPlayer.pauseVideo === 'function') {
     try { ytPlayer.pauseVideo(); } catch (_) {}
   }
   destroyAudioHls(state.activeAudio);
-  if (state.activeAudio) {
+  if (state.activeAudio && !willKeepIosNativeSession) {
     try {
       state.activeAudio.pause();
       state.activeAudio.currentTime = 0;
@@ -3414,16 +3421,16 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
   updateAppleMusicTrackInfo(trackObj);
   showToast('🎧 Sintonizando canción completa: ' + title + '...');
 
-  // 1. REPRODUCCIÓN INMEDIATA: Priorizar stream nativo HTML5 Hi-Fi (sin esperar WAV ni retrasos iOS), si no YouTube oficial
+  // 1. REPRODUCCIÓN INMEDIATA: Priorizar stream nativo HTML5 Hi-Fi manteniendo la sesión iOS viva si viene de otra pista nativa
   if (resolvedScAudio) {
     trackObj.alternativeVideoIds = cachedAlts;
     trackObj.scAudio = resolvedScAudio;
-    startNativeStreamPlayback(resolvedScAudio, trackObj, thisRequestId);
+    startNativeStreamPlayback(resolvedScAudio, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession });
     return;
   }
 
   // Solo desbloquear WAV silencioso cuando no tenemos el stream nativo todavía
-  primeAudioPlayback();
+  if (!willKeepIosNativeSession) primeAudioPlayback();
 
   if (trackObj.videoId) {
     trackObj.alternativeVideoIds = cachedAlts;
@@ -3435,13 +3442,16 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
         videoIdMemoryCache.set(memKey, { ...curMem, scAudio: scRes.scAudio || null, scChecked: true });
         if (scRes.scAudio) {
           trackObj.scAudio = scRes.scAudio;
-          startNativeStreamPlayback(scRes.scAudio, trackObj, thisRequestId);
+          startNativeStreamPlayback(scRes.scAudio, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession });
           return;
         }
       }
     }
-    // Intentar primero reproductor nativo HTML5 MP4 (/api/stream-live) para background / pantalla apagada
-    startNativeStreamPlayback({ progUrl: `/api/stream-live?v=${trackObj.videoId}`, duration: trackObj.duration || 0 }, trackObj, thisRequestId);
+    if (!serverStreamLiveDisabled) {
+      startNativeStreamPlayback({ progUrl: `/api/stream-live?v=${trackObj.videoId}`, duration: trackObj.duration || 0 }, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession });
+    } else {
+      startYtFallbackForTrack(trackObj, thisRequestId);
+    }
     return;
   }
 
@@ -3511,14 +3521,22 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
         }
       }
 
+      if (data.streamLiveAvailable === false) {
+        serverStreamLiveDisabled = true;
+      }
+
       if (data.scAudio) {
-        startNativeStreamPlayback(data.scAudio, trackObj, thisRequestId);
+        startNativeStreamPlayback(data.scAudio, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession });
         return;
       }
 
-      // Si no hay SoundCloud Hi-Fi, intentar primero stream nativo HTML5 MP4 (/api/stream-live) con respaldo automático a YouTube
+      // Si stream-live nativo está disponible intentar HTML5 MP4; si Render está bloqueado por YT, pasar directo a YouTube oficial sin demora
       if (data.videoId) {
-        startNativeStreamPlayback({ progUrl: `/api/stream-live?v=${data.videoId}`, duration: trackObj.duration || 0 }, trackObj, thisRequestId);
+        if (!serverStreamLiveDisabled && data.streamLiveAvailable !== false) {
+          startNativeStreamPlayback({ progUrl: `/api/stream-live?v=${data.videoId}`, duration: trackObj.duration || 0 }, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession });
+        } else {
+          startYtFallbackForTrack(trackObj, thisRequestId);
+        }
         return;
       }
     }
@@ -4303,7 +4321,8 @@ async function resolveTrackStreamUrl(track) {
 }
 
 function checkAndTriggerCrossfade() {
-  if (!state.crossfadeEnabled) return;
+  // En iOS / móvil o con pantalla apagada jamás cambiar de instancia <audio> (audioA -> audioB) o iOS corta el audio en segundo plano
+  if (!state.crossfadeEnabled || IS_MOBILE_WEBKIT || document.hidden) return;
 
   let dur = 0;
   let cur = 0;

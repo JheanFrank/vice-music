@@ -182,6 +182,7 @@ async function fetchYtCandidates(queryTerm, isIsrc = false) {
 
 const YT_IOS_STREAM_CACHE = new Map();
 const YT_IOS_UA = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)';
+let ytIosEnvHealth = { ok: null, checkedAt: 0 }; // evita timeouts repetidos en hosting datacenter bloqueado
 
 async function fetchYtIosAudioUrl(videoId) {
   if (!videoId || videoId.length !== 11) return null;
@@ -244,11 +245,15 @@ async function fetchYtIosAudioUrl(videoId) {
         bitrate: chosen.bitrate || 128000,
         contentLength: Number(chosen.contentLength || 0)
       };
+      ytIosEnvHealth = { ok: true, checkedAt: Date.now() };
       YT_IOS_STREAM_CACHE.set(videoId, { data: payload, ts: Date.now() });
       return payload;
     } catch (err) {
       lastErrPayload = { ok: false, status: 'FETCH_ERR', reason: err.message };
     }
+  }
+  if (lastErrPayload && (lastErrPayload.status === 'FETCH_ERR' || lastErrPayload.status === 'LOGIN_REQUIRED')) {
+    ytIosEnvHealth = { ok: false, checkedAt: Date.now() };
   }
   return lastErrPayload;
 }
@@ -318,8 +323,16 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
     let clientId = await getScClientId();
     if (!clientId) return null;
 
-    const searchQ = `${cleanTitle.replace(/\([^)]*\)/g, '').trim()} ${mainArtist}`;
-    let scRes = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(searchQ)}&client_id=${clientId}&limit=25`, {
+    const strippedParenTitle = cleanTitle.replace(/\([^)]*\)/g, '').trim();
+    const rawSearchTokens = `${strippedParenTitle} ${mainArtist}`.split(/\s+/).filter(Boolean);
+    const dedupTokens = [];
+    const seenTok = new Set();
+    for (const tok of rawSearchTokens) {
+      const nt = normalizeStr(tok);
+      if (!seenTok.has(nt)) { seenTok.add(nt); dedupTokens.push(tok); }
+    }
+    const searchQ = dedupTokens.join(' ');
+    let scRes = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(searchQ)}&client_id=${clientId}&limit=30`, {
       headers: { 'User-Agent': USER_AGENT },
       signal: AbortSignal.timeout(3000)
     });
@@ -1739,7 +1752,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.5.1', status: 'online', engine: 'Vice Music 3D Coverflow + Native IOS Audio Stream + Fullscreen Apple Motion Artwork' }));
+      return res.end(JSON.stringify({ version: '8.5.2', status: 'online', engine: 'Vice Music 3D Coverflow + PC Cinema Motion + iOS Background Audio Lock' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT
@@ -2800,6 +2813,7 @@ const server = http.createServer(async (req, res) => {
           if (selected) {
             console.log(`[FullAudio] Seleccionado [Score: ${selected.score}] [${selected.id}] "${selected.title}" (${selected.durStr || 'N/A'}) - Canal: ${selected.channel}`);
           }
+          const streamLiveAvailable = !(ytIosEnvHealth.ok === false && (Date.now() - ytIosEnvHealth.checkedAt < 10 * 60 * 1000));
           res.writeHead(200, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({
             videoId: selected ? selected.id : null,
@@ -2808,7 +2822,8 @@ const server = http.createServer(async (req, res) => {
             tier: scAudio ? 'hifi_native_audio' : (selected && selected.score >= 200 ? 'audio_oficial' : (selected && selected.score >= 100 ? 'letra_lyrics' : 'video_oficial')),
             resolvedArtist: resolvedArtist || artistParam,
             alternatives: selected ? alternatives.filter(id => id !== selected.id).slice(0, 4) : [],
-            scAudio: scAudio || null
+            scAudio: scAudio || null,
+            streamLiveAvailable
           }));
         }
 

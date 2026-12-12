@@ -379,12 +379,12 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
       if (priWords.length && !priWords.every(w => combined.includes(w))) continue;
 
       const allowed = new Set([
-        ...expLow.split(/\s+/),
-        ...normalizeStr(artist || '').split(/\s+/),
-        ...userLow.split(/\s+/),
+        ...expLow.replace(/[^\w\s]/g, ' ').split(/\s+/),
+        ...normalizeStr(artist || '').replace(/[^\w\s]/g, ' ').split(/\s+/),
+        ...userLow.replace(/[^\w\s]/g, ' ').split(/\s+/),
         'ft', 'feat', 'x', 'y', 'con', 'the', 'la', 'el', 'de', 'del', 'official', 'audio', 'oficial', 'hd', 'hq', 'topic', 'remix', 'prod'
       ]);
-      const extraWords = tLow.split(/\s+/).filter(w => w.length >= 3 && !allowed.has(w) && !/^\d+$/.test(w));
+      const extraWords = tLow.replace(/[^\w\s]/g, ' ').split(/\s+/).filter(w => w.length >= 3 && !allowed.has(w) && !/^\d+$/.test(w));
       if (extraWords.length > 1) continue;
 
       const artistOnMeta = artistList.some(a => userLow.includes(a) || metaArtist.includes(a));
@@ -1752,7 +1752,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.5.2', status: 'online', engine: 'Vice Music 3D Coverflow + PC Cinema Motion + iOS Background Audio Lock' }));
+      return res.end(JSON.stringify({ version: '8.5.3', status: 'online', engine: 'Vice Music 3D Coverflow + PC Cinema Motion + iOS Background Audio Lock' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT

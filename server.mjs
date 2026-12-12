@@ -168,6 +168,9 @@ async function getScClientId(forceRefresh = false) {
   return scClientIdCache.id;
 }
 
+// Pre-calentar clientId de SoundCloud al arrancar para respuesta <50ms desde el primer clic
+setTimeout(() => { getScClientId().catch(() => {}); }, 800);
+
 /**
  * Busca en SoundCloud ÚNICAMENTE un stream de estudio exacto (misma duración real, cero remixes/pitched/ediciones).
  * Permite reproducción nativa HTML5 <audio> (background móvil, pantalla apagada, auto-next y crossfade 10s reales).
@@ -1470,7 +1473,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.3.15', status: 'online', engine: 'Vice Music 3D Coverflow + Native HLS Hi-Fi Audio + YT Official Engine' }));
+      return res.end(JSON.stringify({ version: '8.3.16', status: 'online', engine: 'Vice Music 3D Coverflow + Native HLS Hi-Fi Audio + YT Official Engine' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT

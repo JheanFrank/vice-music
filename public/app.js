@@ -2934,18 +2934,18 @@ function attachAudioStream(audioEl, streamInfo, onReady, onErr, options = {}) {
   if (onErr) onErr(new Error('Navegador sin soporte HLS/MP3'));
 }
 
-async function fetchScStreamFast(artist, title, duration = 0, timeoutMs = 1800) {
+async function fetchScStreamFast(artist, title, duration = 0, timeoutMs = 2500) {
   try {
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     const url = `/api/sc-stream?artist=${encodeURIComponent(artist || '')}&title=${encodeURIComponent(title || '')}&duration=${encodeURIComponent(parseDurationSec(duration || 0))}`;
     const res = await fetch(url, ctrl ? { signal: ctrl.signal } : {});
     if (timer) clearTimeout(timer);
-    if (!res.ok) return null;
+    if (!res.ok) return { ok: false, scAudio: null };
     const d = await res.json();
-    return d && d.scAudio ? d.scAudio : null;
+    return { ok: true, scAudio: d && d.scAudio ? d.scAudio : null };
   } catch (_) {
-    return null;
+    return { ok: false, scAudio: null };
   }
 }
 
@@ -3015,8 +3015,13 @@ function prefetchNextTrack() {
 async function prewarmTrackVideoIds(tracks) {
   if (!Array.isArray(tracks) || tracks.length === 0) return;
   const targets = tracks.slice(0, 18);
-  for (let i = 0; i < targets.length; i += 5) {
-    const batch = targets.slice(i, i + 5);
+  // Calentar primero el bloque inicial (pistas 0-1) con margen cómodo y luego en lotes de 4
+  const chunks = [targets.slice(0, 2)];
+  for (let i = 2; i < targets.length; i += 4) {
+    chunks.push(targets.slice(i, i + 4));
+  }
+  for (const batch of chunks) {
+    if (!batch.length) continue;
     await Promise.all(batch.map(async (t) => {
       try {
         const title = t.title || '';
@@ -3028,14 +3033,16 @@ async function prewarmTrackVideoIds(tracks) {
           const cached = videoIdMemoryCache.get(memKey);
           if (!t.videoId && cached && cached.videoId) t.videoId = cached.videoId;
           if (!t.scAudio && cached && cached.scAudio) t.scAudio = cached.scAudio;
-          // Precargar stream nativo HTML5 Hi-Fi aunque ya tenga videoId
+          // Precargar stream nativo HTML5 Hi-Fi aunque ya tenga videoId (sin envenenar cache si hay timeout)
           if (!t.scAudio && (!cached || !cached.scChecked)) {
-            const scAudio = await fetchScStreamFast(artist, title, dur, 2200);
-            const cur = videoIdMemoryCache.get(memKey) || { videoId: t.videoId, alternatives: [] };
-            videoIdMemoryCache.set(memKey, { ...cur, scAudio: scAudio || null, scChecked: true });
-            if (scAudio) {
-              t.scAudio = scAudio;
-              if (scAudio.duration > 30) t.duration = scAudio.duration;
+            const scRes = await fetchScStreamFast(artist, title, dur, 4000);
+            if (scRes.ok) {
+              const cur = videoIdMemoryCache.get(memKey) || { videoId: t.videoId, alternatives: [] };
+              videoIdMemoryCache.set(memKey, { ...cur, scAudio: scRes.scAudio || null, scChecked: true });
+              if (scRes.scAudio) {
+                t.scAudio = scRes.scAudio;
+                if (scRes.scAudio.duration > 30) t.duration = scRes.scAudio.duration;
+              }
             }
           }
           return;
@@ -3303,14 +3310,16 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
   if (trackObj.videoId) {
     trackObj.alternativeVideoIds = cachedAlts;
     if (!scWasChecked) {
-      const fastSc = await fetchScStreamFast(fullArtist, title, trackObj.duration, 260);
+      const scRes = await fetchScStreamFast(fullArtist, title, trackObj.duration, 950);
       if (thisRequestId !== currentPlayRequestId) return;
-      const curMem = videoIdMemoryCache.get(memKey) || { videoId: trackObj.videoId, alternatives: cachedAlts };
-      videoIdMemoryCache.set(memKey, { ...curMem, scAudio: fastSc || null, scChecked: true });
-      if (fastSc) {
-        trackObj.scAudio = fastSc;
-        startNativeStreamPlayback(fastSc, trackObj, thisRequestId);
-        return;
+      if (scRes.ok) {
+        const curMem = videoIdMemoryCache.get(memKey) || { videoId: trackObj.videoId, alternatives: cachedAlts };
+        videoIdMemoryCache.set(memKey, { ...curMem, scAudio: scRes.scAudio || null, scChecked: true });
+        if (scRes.scAudio) {
+          trackObj.scAudio = scRes.scAudio;
+          startNativeStreamPlayback(scRes.scAudio, trackObj, thisRequestId);
+          return;
+        }
       }
     }
     startYtFallbackForTrack(trackObj, thisRequestId);
@@ -4145,12 +4154,14 @@ async function resolveTrackStreamUrl(track) {
     return cached.scAudio;
   }
   if (!cached || !cached.scChecked) {
-    const scAudio = await fetchScStreamFast(track.artist, track.title, track.duration || 0, 2600);
-    const cur = videoIdMemoryCache.get(memKey) || { videoId: track.videoId || track.video_id || null, alternatives: [] };
-    videoIdMemoryCache.set(memKey, { ...cur, scAudio: scAudio || null, scChecked: true });
-    if (scAudio) {
-      track.scAudio = scAudio;
-      return scAudio;
+    const scRes = await fetchScStreamFast(track.artist, track.title, track.duration || 0, 2600);
+    if (scRes.ok) {
+      const cur = videoIdMemoryCache.get(memKey) || { videoId: track.videoId || track.video_id || null, alternatives: [] };
+      videoIdMemoryCache.set(memKey, { ...cur, scAudio: scRes.scAudio || null, scChecked: true });
+      if (scRes.scAudio) {
+        track.scAudio = scRes.scAudio;
+        return scRes.scAudio;
+      }
     }
   }
   if (track.videoId || track.video_id) {

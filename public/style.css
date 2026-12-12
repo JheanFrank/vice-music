@@ -6620,7 +6620,7 @@ body {
   }
 
   .auth-user-badge .vip-name {
-    max-width: 58px !important;
+    max-width: 90px !important;
     font-size: 0.58rem !important;
   }
 
@@ -6630,7 +6630,7 @@ body {
 
   .view-switcher {
     display: grid !important;
-    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    grid-template-columns: 0.88fr 1.28fr 0.96fr 0.88fr !important;
     gap: 0.32rem !important;
     padding: 0 !important;
     margin-bottom: 0.85rem !important;

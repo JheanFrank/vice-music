@@ -34,6 +34,15 @@ const state = {
 const IS_MOBILE_WEBKIT = /iPad|iPhone|iPod|Android/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
 let serverStreamLiveDisabled = false;
 
+function ensurePlaybackAudioSession() {
+  try {
+    if ('audioSession' in navigator && navigator.audioSession) {
+      navigator.audioSession.type = 'playback';
+    }
+  } catch (_) {}
+}
+ensurePlaybackAudioSession();
+
 const rawAudioA = document.getElementById('audioElementA') || document.getElementById('audioElement');
 const rawAudioB = document.getElementById('audioElementB');
 state.audioA = rawAudioA;
@@ -438,6 +447,7 @@ const amCoverCard = document.getElementById('amCoverCard');
 const amCoverImg = document.getElementById('amCoverImg');
 const amMotionVideo = document.getElementById('amMotionVideo');
 const amAmbientMotionVideo = document.getElementById('amAmbientMotionVideo');
+const amHeroMotionVideo = document.getElementById('amHeroMotionVideo');
 const amCoverGlow = document.getElementById('amCoverGlow');
 let hlsMotion = null;
 const motionHlsMap = new Map();
@@ -3189,6 +3199,7 @@ function startNativeStreamPlayback(scAudio, trackObj, requestId, options = {}) {
     playerModeBadge.className = 'spec-pill gold';
   }
 
+  ensurePlaybackAudioSession();
   const audioEl = state.activeAudio;
   audioEl.volume = 1;
   audioEl.loop = false;
@@ -3255,6 +3266,7 @@ function startNativeStreamPlayback(scAudio, trackObj, requestId, options = {}) {
 
 function startYtFallbackForTrack(trackObj, requestId) {
   if (requestId !== currentPlayRequestId || !trackObj || !trackObj.videoId) return;
+  ensurePlaybackAudioSession();
   destroyAudioHls(state.activeAudio);
   if (state.activeAudio) {
     try { state.activeAudio.pause(); } catch (_) {}
@@ -3288,6 +3300,7 @@ function startYtFallbackForTrack(trackObj, requestId) {
 // REPRODUCIR CANCIÓN 100% COMPLETA (RESPUESTA INSTANTÁNEA + METADATOS LIMPIOS HD)
 async function playFullSong(artist, title, cover = null, album = null, duration = 0, preview = null, videoId = null) {
   const thisRequestId = ++currentPlayRequestId;
+  ensurePlaybackAudioSession();
 
   // Cancelar cualquier crossfade en curso y limpiar motores anteriores
   if (crossfadeInterval) {
@@ -4537,6 +4550,9 @@ function setPlayingState(playing) {
     if (amAmbientMotionVideo && !amAmbientMotionVideo.classList.contains('hidden')) {
       amAmbientMotionVideo.play().catch(() => {});
     }
+    if (amHeroMotionVideo && !amHeroMotionVideo.classList.contains('hidden')) {
+      amHeroMotionVideo.play().catch(() => {});
+    }
   } else {
     iconPlay.classList.remove('hidden');
     iconPause.classList.add('hidden');
@@ -4552,6 +4568,9 @@ function setPlayingState(playing) {
     }
     if (amAmbientMotionVideo) {
       amAmbientMotionVideo.pause();
+    }
+    if (amHeroMotionVideo) {
+      amHeroMotionVideo.pause();
     }
   }
 }
@@ -5475,6 +5494,9 @@ async function fetchMotionArtwork(artist, album, title) {
       if (amAmbientMotionVideo) {
         attachMotionStreamToVideo(amAmbientMotionVideo, fullScreenUrl, 'amAmbient', state.isPlaying);
       }
+      if (amHeroMotionVideo) {
+        attachMotionStreamToVideo(amHeroMotionVideo, squareUrl, 'amHero', state.isPlaying);
+      }
       if (appleMusicModal) appleMusicModal.classList.add('has-motion-fullscreen');
       if (amCoverImg) amCoverImg.style.opacity = '0';
       return;
@@ -5496,6 +5518,7 @@ async function fetchMotionArtwork(artist, album, title) {
     amMotionVideo.classList.add('hidden');
   }
   destroyMotionSlot('amAmbient', amAmbientMotionVideo);
+  destroyMotionSlot('amHero', amHeroMotionVideo);
   if (amCoverImg) {
     amCoverImg.style.opacity = '1';
     amCoverImg.classList.add('auto-moving');

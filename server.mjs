@@ -332,16 +332,16 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
       if (!seenTok.has(nt)) { seenTok.add(nt); dedupTokens.push(tok); }
     }
     const searchQ = dedupTokens.join(' ');
-    let scRes = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(searchQ)}&client_id=${clientId}&limit=30`, {
+    let scRes = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(searchQ)}&client_id=${clientId}&limit=50`, {
       headers: { 'User-Agent': USER_AGENT },
-      signal: AbortSignal.timeout(3000)
+      signal: AbortSignal.timeout(4500)
     });
     if (scRes.status === 401 || scRes.status === 403) {
       clientId = await getScClientId(true);
       if (!clientId) return null;
-      scRes = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(searchQ)}&client_id=${clientId}&limit=25`, {
+      scRes = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(searchQ)}&client_id=${clientId}&limit=50`, {
         headers: { 'User-Agent': USER_AGENT },
-        signal: AbortSignal.timeout(3000)
+        signal: AbortSignal.timeout(4500)
       });
     }
     if (!scRes.ok) return null;
@@ -1752,7 +1752,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.5.3', status: 'online', engine: 'Vice Music 3D Coverflow + PC Cinema Motion + iOS Background Audio Lock' }));
+      return res.end(JSON.stringify({ version: '8.6.0', status: 'online', engine: 'Vice Music 3D Coverflow + PC & Mobile Fullscreen Motion + iOS AudioSession Playback' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT

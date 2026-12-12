@@ -6847,6 +6847,16 @@ body {
   display: none !important;
 }
 
+.apple-music-modal.has-motion-fullscreen .am-btn-round,
+.apple-music-modal.has-motion-fullscreen .am-dj-pill,
+.apple-music-modal.has-motion-fullscreen .am-view-tabs {
+  background: rgba(8, 4, 18, 0.62) !important;
+  backdrop-filter: blur(14px) !important;
+  -webkit-backdrop-filter: blur(14px) !important;
+  border-color: rgba(255, 255, 255, 0.24) !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+
 .apple-music-modal.has-motion-fullscreen .am-lyrics-section {
   background: rgba(6, 3, 16, 0.58);
   backdrop-filter: blur(18px);

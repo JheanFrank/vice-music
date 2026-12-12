@@ -189,54 +189,68 @@ async function fetchYtIosAudioUrl(videoId) {
   if (cached && (Date.now() - cached.ts < 75 * 60 * 1000)) {
     return cached.data;
   }
-  try {
-    const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'User-Agent': YT_IOS_UA },
-      body: JSON.stringify({
-        context: {
-          client: {
-            clientName: 'IOS',
-            clientVersion: '20.10.4',
-            deviceMake: 'Apple',
-            deviceModel: 'iPhone16,2',
-            osName: 'iPhone',
-            osVersion: '18.3.2.22D82',
-            hl: 'es',
-            gl: 'CO'
-          }
-        },
-        videoId
-      }),
-      signal: AbortSignal.timeout(6500)
-    });
-    if (!res.ok) return null;
-    const j = await res.json();
-    const status = j?.playabilityStatus?.status;
-    if (status !== 'OK') {
-      return { ok: false, status: status || 'ERR', reason: j?.playabilityStatus?.reason || '' };
+  const endpoints = [
+    'https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false',
+    'https://www.youtube.com/youtubei/v1/player?prettyPrint=false'
+  ];
+  let lastErrPayload = null;
+  for (const ep of endpoints) {
+    try {
+      const res = await fetch(ep, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': YT_IOS_UA },
+        body: JSON.stringify({
+          context: {
+            client: {
+              clientName: 'IOS',
+              clientVersion: '20.10.4',
+              deviceMake: 'Apple',
+              deviceModel: 'iPhone16,2',
+              osName: 'iPhone',
+              osVersion: '18.3.2.22D82',
+              hl: 'es',
+              gl: 'CO'
+            }
+          },
+          videoId
+        }),
+        signal: AbortSignal.timeout(2500)
+      });
+      if (!res.ok) {
+        lastErrPayload = { ok: false, status: `HTTP_${res.status}`, reason: ep };
+        continue;
+      }
+      const j = await res.json();
+      const status = j?.playabilityStatus?.status;
+      if (status !== 'OK') {
+        lastErrPayload = { ok: false, status: status || 'ERR', reason: j?.playabilityStatus?.reason || '' };
+        continue;
+      }
+      const adaptive = j?.streamingData?.adaptiveFormats || [];
+      const audioFmts = adaptive.filter(f => (f.mimeType || '').includes('audio/') && f.url);
+      const mp4Audio = audioFmts
+        .filter(f => (f.mimeType || '').includes('audio/mp4'))
+        .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+      const chosen = mp4Audio[0] || audioFmts.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+      if (!chosen || !chosen.url) {
+        lastErrPayload = { ok: false, status: 'NO_FORMATS', reason: '' };
+        continue;
+      }
+      const payload = {
+        ok: true,
+        url: chosen.url,
+        mimeType: (chosen.mimeType || 'audio/mp4').split(';')[0],
+        itag: chosen.itag,
+        bitrate: chosen.bitrate || 128000,
+        contentLength: Number(chosen.contentLength || 0)
+      };
+      YT_IOS_STREAM_CACHE.set(videoId, { data: payload, ts: Date.now() });
+      return payload;
+    } catch (err) {
+      lastErrPayload = { ok: false, status: 'FETCH_ERR', reason: err.message };
     }
-    const adaptive = j?.streamingData?.adaptiveFormats || [];
-    const audioFmts = adaptive.filter(f => (f.mimeType || '').includes('audio/') && f.url);
-    // Priorizar MP4/AAC (itag 140) para 100% compatibilidad nativa Safari/Brave iOS + desktop
-    const mp4Audio = audioFmts
-      .filter(f => (f.mimeType || '').includes('audio/mp4'))
-      .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-    const chosen = mp4Audio[0] || audioFmts.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
-    if (!chosen || !chosen.url) return { ok: false, status: 'NO_FORMATS', reason: '' };
-    const payload = {
-      ok: true,
-      url: chosen.url,
-      mimeType: (chosen.mimeType || 'audio/mp4').split(';')[0],
-      itag: chosen.itag,
-      bitrate: chosen.bitrate || 128000,
-      contentLength: Number(chosen.contentLength || 0)
-    };
-    YT_IOS_STREAM_CACHE.set(videoId, { data: payload, ts: Date.now() });
-    return payload;
-  } catch (err) {
-    return { ok: false, status: 'FETCH_ERR', reason: err.message };
   }
+  return lastErrPayload;
 }
 
 const RESOLVED_AUDIO_CACHE = new Map();
@@ -358,7 +372,7 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
         'ft', 'feat', 'x', 'y', 'con', 'the', 'la', 'el', 'de', 'del', 'official', 'audio', 'oficial', 'hd', 'hq', 'topic', 'remix', 'prod'
       ]);
       const extraWords = tLow.split(/\s+/).filter(w => w.length >= 3 && !allowed.has(w) && !/^\d+$/.test(w));
-      if (extraWords.length > 3) continue;
+      if (extraWords.length > 1) continue;
 
       const artistOnMeta = artistList.some(a => userLow.includes(a) || metaArtist.includes(a));
       if (!c.user?.verified && !artistOnMeta && (c.playback_count || 0) < 100) continue;
@@ -1725,7 +1739,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.5.0', status: 'online', engine: 'Vice Music 3D Coverflow + Native IOS Audio Stream + Fullscreen Apple Motion Artwork' }));
+      return res.end(JSON.stringify({ version: '8.5.1', status: 'online', engine: 'Vice Music 3D Coverflow + Native IOS Audio Stream + Fullscreen Apple Motion Artwork' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT
@@ -2506,7 +2520,7 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
-        // 3. Fallback rápido: YTDL VisionOS únicamente (sin esperar 45s en Mweb solver)
+        // 3. Fallback rápido: YTDL VisionOS únicamente con timeout estricto de 2.5s (nunca colgar reproducción)
         const fastVisionYtdl = new Ytdl({ clients: [Client.VisionOS] });
         const stream = fastVisionYtdl.download(safeVId, {
           filter: (f) => f.itag === 140 || (f.hasAudio && !f.hasVideo),
@@ -2514,8 +2528,14 @@ const server = http.createServer(async (req, res) => {
         });
 
         let headersSent = false;
+        const fastFailTimer = setTimeout(() => {
+          if (!headersSent) {
+            try { stream.destroy(new Error('VisionOS timeout 2.5s')); } catch (_) {}
+          }
+        }, 2500);
         stream.on('data', (chunk) => {
           if (!headersSent) {
+            clearTimeout(fastFailTimer);
             headersSent = true;
             res.writeHead(200, {
               'Content-Type': 'audio/mp4',
@@ -2526,8 +2546,9 @@ const server = http.createServer(async (req, res) => {
           }
           res.write(chunk);
         });
-        stream.on('end', () => res.end());
+        stream.on('end', () => { clearTimeout(fastFailTimer); res.end(); });
         stream.on('error', (err) => {
+          clearTimeout(fastFailTimer);
           console.warn('[Stream-Live VisionOS Error]:', err.message);
           if (!headersSent) {
             res.writeHead(502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
@@ -2536,7 +2557,7 @@ const server = http.createServer(async (req, res) => {
             res.end();
           }
         });
-        req.on('close', () => { try { stream.destroy(); } catch (_) {} });
+        req.on('close', () => { clearTimeout(fastFailTimer); try { stream.destroy(); } catch (_) {} });
         return;
       } catch (err) {
         console.error('[Stream Live] Error:', err.message);

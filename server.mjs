@@ -1105,7 +1105,7 @@ function isBrokenArtistImg(url) {
   if (!url || typeof url !== 'string') return true;
   if (!url.startsWith('http')) return true;
   if (url.includes('/artist//') || url.includes('/cover//')) return true;
-  if (url.includes('23fc8c0353fa282b7db5b6a71eec8bce') || url.includes('d41d8cd98f00b204e9800998ecf8427e')) return true;
+  if (url.includes('23fc8c0353fa282b7db5b6a71eec8bce') || url.includes('88eb26f3fc30dfed7059d709876bcff2') || url.includes('d41d8cd98f00b204e9800998ecf8427e')) return true;
   if (url.includes('placeholder.com')) return true;
   return false;
 }
@@ -1121,9 +1121,21 @@ const KNOWN_ARTIST_PICTURES = {
   'shakira': 'https://cdn-images.dzcdn.net/images/artist/69c569506a8ff6ab0edfecbd1adf94b0/500x500-000000-80-0-0.jpg',
   'j balvin': 'https://cdn-images.dzcdn.net/images/artist/325eaa46bc25052d0e3d549d60cc8225/500x500-000000-80-0-0.jpg',
   'blessd': 'https://cdn-images.dzcdn.net/images/artist/69b88c2b62f4380bce18095beb96527c/500x500-000000-80-0-0.jpg',
-  'maluma': 'https://cdn-images.dzcdn.net/images/artist/88eb26f3fc30dfed7059d709876bcff2/500x500-000000-80-0-0.jpg',
+  'maluma': 'https://cdn-images.dzcdn.net/images/artist/69defce1be19bb2abf80cb7b1d936cdc/500x500-000000-80-0-0.jpg',
   'don omar': 'https://cdn-images.dzcdn.net/images/artist/3edb52cebe741e547363a093e26d4655/500x500-000000-80-0-0.jpg'
 };
+
+async function isBlankDeezerAvatar(url) {
+  if (isBrokenArtistImg(url)) return true;
+  if (!url.includes('dzcdn.net/images/artist/')) return false;
+  try {
+    const h = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(1200) });
+    if (!h.ok) return true;
+    const len = Number(h.headers.get('content-length') || 0);
+    if (len > 0 && len <= 10500) return true;
+  } catch (_) {}
+  return false;
+}
 
 async function ensureValidArtistPictures(artistsList) {
   if (!Array.isArray(artistsList)) return [];
@@ -1135,7 +1147,12 @@ async function ensureValidArtistPictures(artistsList) {
       a.picture = KNOWN_ARTIST_PICTURES.blessd;
       return a;
     }
-    if (!isBrokenArtistImg(a.picture)) return a;
+    if (normName === 'maluma' && (a.id === 1471894 || isBrokenArtistImg(a.picture))) {
+      a.id = 1424602;
+      a.picture = KNOWN_ARTIST_PICTURES.maluma;
+      return a;
+    }
+    if (!(await isBlankDeezerAvatar(a.picture))) return a;
     if (KNOWN_ARTIST_PICTURES[normName]) {
       a.picture = KNOWN_ARTIST_PICTURES[normName];
       return a;
@@ -1145,15 +1162,18 @@ async function ensureValidArtistPictures(artistsList) {
       const candidates = (sRes && Array.isArray(sRes.data) ? sRes.data : [])
         .filter(c => normalizeStr(c.name) === normName && !isBrokenArtistImg(c.picture_xl || c.picture_big || c.picture_medium))
         .sort((x, y) => (y.nb_fan || 0) - (x.nb_fan || 0));
-      if (candidates[0]) {
-        a.id = candidates[0].id;
-        a.picture = candidates[0].picture_xl || candidates[0].picture_big || candidates[0].picture_medium;
-        return a;
+      for (const cand of candidates) {
+        const candPic = cand.picture_big || cand.picture_xl || cand.picture_medium;
+        if (!(await isBlankDeezerAvatar(candPic))) {
+          a.id = cand.id;
+          a.picture = candPic;
+          return a;
+        }
       }
       const trRes = await fetchDeezer(`/search?q=${encodeURIComponent(a.name)}&limit=3`);
       const trHit = (trRes && Array.isArray(trRes.data) ? trRes.data : []).find(t => t.album && !isBrokenArtistImg(t.album.cover_xl || t.album.cover_big));
       if (trHit) {
-        a.picture = trHit.album.cover_xl || trHit.album.cover_big;
+        a.picture = trHit.album.cover_big || trHit.album.cover_xl;
       }
     } catch (_) {}
     return a;
@@ -1294,7 +1314,7 @@ async function getTopByCountry(countryCode = 'CO') {
       { id: 64790472, name: 'Beele', picture: KNOWN_ARTIST_PICTURES['beele'] },
       { id: 160, name: 'Shakira', picture: KNOWN_ARTIST_PICTURES['shakira'] },
       { id: 574229, name: 'J Balvin', picture: KNOWN_ARTIST_PICTURES['j balvin'] },
-      { id: 1471894, name: 'Maluma', picture: KNOWN_ARTIST_PICTURES['maluma'] },
+      { id: 1424602, name: 'Maluma', picture: KNOWN_ARTIST_PICTURES['maluma'] },
       { id: 4050205, name: 'Don Omar', picture: KNOWN_ARTIST_PICTURES['don omar'] },
       { id: 7300592, name: 'Manuel Turizo', picture: '' },
       { id: 11262732, name: 'Rauw Alejandro', picture: '' },
@@ -1607,7 +1627,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.4.1', status: 'online', engine: 'Vice Music 3D Coverflow + Native HLS + Apple Motion Artwork + Cross-Device Sync' }));
+      return res.end(JSON.stringify({ version: '8.4.2', status: 'online', engine: 'Vice Music 3D Coverflow + Native HLS + Apple Motion Artwork + Cross-Device Sync' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT

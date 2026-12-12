@@ -5097,15 +5097,18 @@ async function loadHomeContent() {
         { name: 'Shakira', picture: 'https://cdn-images.dzcdn.net/images/artist/69c569506a8ff6ab0edfecbd1adf94b0/500x500-000000-80-0-0.jpg', rank: 8 },
         { name: 'J Balvin', picture: 'https://cdn-images.dzcdn.net/images/artist/325eaa46bc25052d0e3d549d60cc8225/500x500-000000-80-0-0.jpg', rank: 9 },
         { name: 'Blessd', picture: 'https://cdn-images.dzcdn.net/images/artist/69b88c2b62f4380bce18095beb96527c/500x500-000000-80-0-0.jpg', rank: 10 },
-        { name: 'Maluma', picture: 'https://cdn-images.dzcdn.net/images/artist/88eb26f3fc30dfed7059d709876bcff2/500x500-000000-80-0-0.jpg', rank: 11 },
+        { name: 'Maluma', picture: 'https://cdn-images.dzcdn.net/images/artist/69defce1be19bb2abf80cb7b1d936cdc/500x500-000000-80-0-0.jpg', rank: 11 },
         { name: 'Don Omar', picture: 'https://cdn-images.dzcdn.net/images/artist/3edb52cebe741e547363a093e26d4655/500x500-000000-80-0-0.jpg', rank: 12 }
       ];
       let topArtists = (artists && Array.isArray(artists) && artists.length > 0) ? [...artists] : [...fallbackArtists];
-      // Blindar foto de Blessd y evitar avatares vacíos de Deezer (/artist// o hash roto)
+      // Blindar fotos de Blessd / Maluma y evitar avatares vacíos de Deezer (/artist// o hash roto)
       topArtists = topArtists.map(a => {
         const nm = (a.name || '').trim().toLowerCase();
         if (nm === 'blessd' && (!a.picture || a.picture.includes('23fc8c0353fa282b7db5b6a71eec8bce') || a.picture.includes('/artist//'))) {
           return { ...a, id: 106632, picture: 'https://cdn-images.dzcdn.net/images/artist/69b88c2b62f4380bce18095beb96527c/500x500-000000-80-0-0.jpg' };
+        }
+        if (nm === 'maluma' && (!a.picture || a.picture.includes('88eb26f3fc30dfed7059d709876bcff2') || a.picture.includes('/artist//'))) {
+          return { ...a, id: 1424602, picture: 'https://cdn-images.dzcdn.net/images/artist/69defce1be19bb2abf80cb7b1d936cdc/500x500-000000-80-0-0.jpg' };
         }
         return a;
       });
@@ -5115,19 +5118,23 @@ async function loadHomeContent() {
         }
       }
 
+      let renderedArtistsCount = 0;
       let visibleArtistsCount = 8;
+      homeArtistsGrid.innerHTML = '';
       const renderArtistsSlice = () => {
-        homeArtistsGrid.innerHTML = '';
-        topArtists.slice(0, visibleArtistsCount).forEach(art => {
-          const safePic = (!art.picture || art.picture.includes('/artist//') || art.picture.includes('23fc8c0353fa282b7db5b6a71eec8bce'))
+        topArtists.slice(renderedArtistsCount, visibleArtistsCount).forEach(art => {
+          let safePic = (!art.picture || art.picture.includes('/artist//') || art.picture.includes('23fc8c0353fa282b7db5b6a71eec8bce') || art.picture.includes('88eb26f3fc30dfed7059d709876bcff2'))
             ? `https://via.placeholder.com/150/1a0933/00f0ff?text=${encodeURIComponent(art.name[0])}`
             : art.picture;
+          if (safePic.includes('dzcdn.net/images/artist/') && safePic.includes('/1000x1000-')) {
+            safePic = safePic.replace('/1000x1000-', '/500x500-');
+          }
           const artCard = document.createElement('div');
           artCard.className = 'artist-bubble-card';
           artCard.title = `Ver discografía completa de ${art.name}`;
           artCard.innerHTML = `
             <div class="artist-bubble-avatar-wrap">
-              <img class="artist-bubble-avatar" src="${safePic}" alt="${art.name}" loading="lazy" onerror="this.src='https://via.placeholder.com/150/1a0933/00f0ff?text=${encodeURIComponent(art.name[0])}'">
+              <img class="artist-bubble-avatar" src="${safePic}" alt="${art.name}" decoding="async" onerror="this.src='https://via.placeholder.com/150/1a0933/00f0ff?text=${encodeURIComponent(art.name[0])}'">
               <span class="artist-bubble-rank">#${art.rank}</span>
             </div>
             <span class="artist-bubble-name">${escapeHtml(art.name)}</span>
@@ -5136,6 +5143,7 @@ async function loadHomeContent() {
           artCard.addEventListener('click', () => openArtistProfile(art.name));
           homeArtistsGrid.appendChild(artCard);
         });
+        renderedArtistsCount = Math.min(visibleArtistsCount, topArtists.length);
         if (btnShowMoreArtists) {
           if (visibleArtistsCount < topArtists.length) {
             btnShowMoreArtists.classList.remove('hidden');
@@ -5186,15 +5194,16 @@ async function loadHomeContent() {
         }));
       }
 
+      let renderedAlbumsCount = 0;
       let visibleAlbumsCount = 8;
+      homeTrendingGrid.innerHTML = '';
       const renderHomeAlbumsSlice = () => {
-        homeTrendingGrid.innerHTML = '';
-        albums.slice(0, visibleAlbumsCount).forEach(album => {
+        albums.slice(renderedAlbumsCount, visibleAlbumsCount).forEach(album => {
           const card = document.createElement('div');
           card.className = 'album-card';
           card.innerHTML = `
             <div class="album-cover-wrapper" title="Clic para ver discografía">
-              <img src="${album.coverXl || 'https://via.placeholder.com/300/1a0933/ff2a85?text=VI'}" alt="${album.title}" class="album-cover-img" loading="lazy">
+              <img src="${album.coverXl || 'https://via.placeholder.com/300/1a0933/ff2a85?text=VI'}" alt="${album.title}" class="album-cover-img" decoding="async">
               <div class="cover-flac-badge">1000PX HD</div>
               <div class="album-hover-overlay">
                 <span class="btn-open-album-hint">VER DISCOGRAFÍA</span>
@@ -5215,6 +5224,7 @@ async function loadHomeContent() {
           });
           homeTrendingGrid.appendChild(card);
         });
+        renderedAlbumsCount = Math.min(visibleAlbumsCount, albums.length);
         if (btnShowMoreAlbums) {
           if (visibleAlbumsCount < albums.length) {
             btnShowMoreAlbums.classList.remove('hidden');

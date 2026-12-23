@@ -134,7 +134,6 @@ function selectAllVisibleTracks() {
   const allChecked = visibleCheckboxes.every(cb => cb.checked);
   if (allChecked) {
     clearAllSelections();
-    showToast('Selección limpiada.');
   } else {
     visibleCheckboxes.forEach(cb => {
       if (!cb.checked) {
@@ -142,7 +141,6 @@ function selectAllVisibleTracks() {
         cb.dispatchEvent(new Event('change', { bubbles: true }));
       }
     });
-    showToast(`🎯 ${visibleCheckboxes.length} canciones visibles seleccionadas.`);
   }
 }
 
@@ -896,6 +894,10 @@ function initYtPlayer() {
         onStateChange: onYtStateChange,
         onError: async (err) => {
           console.warn('[YouTube Error Code]', err.data);
+          // Ignorar errores silenciosos cuando el reproductor solo precarga en el arranque o no hay pista activa en YouTube
+          if (!state.currentTrack || (state.playbackSource !== 'full' && state.playbackSource !== 'full_yt')) {
+            return;
+          }
           // Si el video tiene restricción de incrustación (código 101/150) o error, probar video alternativo
           if (state.currentTrack && Array.isArray(state.currentTrack.alternativeVideoIds) && state.currentTrack.alternativeVideoIds.length > 0) {
             const nextVideoId = state.currentTrack.alternativeVideoIds.shift();
@@ -918,7 +920,6 @@ function initYtPlayer() {
             state.currentTrack._triedReResolve = true;
             const trk = state.currentTrack;
             try {
-              showToast('🔄 Buscando fuente oficial nítida sin restricción...');
               const r = await fetch(`/api/fullaudio?q=${encodeURIComponent((trk.artist || '') + ' ' + (trk.title || ''))}&artist=${encodeURIComponent(trk.artist || '')}&title=${encodeURIComponent(trk.title || '')}&duration=${encodeURIComponent(trk.duration || 0)}`);
               const d = await r.json();
               if (d && d.videoId && d.videoId !== trk.videoId) {
@@ -1778,8 +1779,6 @@ function setupEventListeners() {
       const cleanTitle = (t.title || '').replace(/\s*[\(\[].*?[\)\]]/gi, '').trim();
       const cleanAlbum = (t.album && !/^(?:Álbum|Album|Álbum Desconocido|Álbum Oficial)$/i.test(t.album.trim())) ? t.album.trim() : '';
 
-      showToast(`🔍 Localizando álbum oficial...`);
-
       // 2. Intentar buscar por canción para obtener el ID de su álbum oficial
       try {
         const trkSearch = await fetchDeezerJsonp(`/search?q=${encodeURIComponent(primaryArtist + ' ' + cleanTitle)}&limit=1`);
@@ -1802,7 +1801,6 @@ function setupEventListeners() {
 
       // 4. Si no hay álbum separado o falló, ir al perfil del artista para ver su discografía completa
       if (primaryArtist || t.artist) {
-        showToast(`📀 Abriendo discografía de ${primaryArtist || t.artist}...`);
         openArtistProfile(primaryArtist || t.artist);
       } else {
         showToast(`📀 No se encontró el álbum de esta canción`);
@@ -3519,7 +3517,6 @@ function startNativeStreamPlayback(scAudio, trackObj, requestId, options = {}) {
           if (requestId === currentPlayRequestId && state.currentTrack) updateMediaSession(state.currentTrack);
         }, 450);
         if (trackObj.duration > 30) updateMediaSessionPosition(0, trackObj.duration);
-        showToast(isLiveProxy ? `🎧 Audio completo: ${trackObj.title}` : `🎧 Reproduciendo Hi-Fi: ${trackObj.title}`);
         setTimeout(prefetchNextTrack, 1200);
       }).catch((playErr) => {
         triggerFallbackOnce(playErr?.message || 'play blocked');
@@ -3706,7 +3703,6 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
 
   updateMediaSession(trackObj);
   updateAppleMusicTrackInfo(trackObj, { forceReset: !isSameTrack });
-  showToast('🎧 Sintonizando canción completa: ' + title + '...');
 
   // 1. REPRODUCCIÓN INMEDIATA: Priorizar stream nativo HTML5 Hi-Fi manteniendo la sesión iOS viva si viene de otra pista nativa
   if (resolvedScAudio) {
@@ -4162,7 +4158,6 @@ function playNextTrack() {
       renderPlaylistTracklist();
     }
 
-    showToast(`⏭️ Siguiente: ${nextItem.title}`);
     playPlaylistTrack(nextItem);
     return;
   }
@@ -4195,7 +4190,6 @@ function playNextTrack() {
     renderCoverflow();
     renderPlaylistTracklist();
     const nextTrack = state.userPlaylist[nextIdx];
-    showToast(`⏭️ Siguiente: ${nextTrack.title}`);
     playPlaylistTrack(nextTrack);
     return;
   }
@@ -4206,7 +4200,6 @@ function playNextTrack() {
     const curIdx = state.currentAlbum.tracks.findIndex(t => t.title && t.title.trim().toLowerCase() === curTitle);
     if (curIdx !== -1 && curIdx + 1 < state.currentAlbum.tracks.length) {
       const nextTrack = state.currentAlbum.tracks[curIdx + 1];
-      showToast(`⏭️ Siguiente en álbum: ${nextTrack.title}`);
       playFullSong(nextTrack.artist || state.currentAlbum.artist, nextTrack.title, state.currentAlbum.coverXl, state.currentAlbum.title, nextTrack.duration, nextTrack.preview, nextTrack.videoId);
       return;
     }
@@ -4218,7 +4211,6 @@ function playNextTrack() {
     const curIdx = state.rankingTracks.findIndex(t => t.title && t.title.trim().toLowerCase() === curTitle);
     if (curIdx !== -1 && curIdx + 1 < state.rankingTracks.length) {
       const nextTrack = state.rankingTracks[curIdx + 1];
-      showToast(`⏭️ Siguiente éxito: ${nextTrack.title}`);
       playFullSong(nextTrack.artist, nextTrack.title, nextTrack.coverXl || nextTrack.cover, nextTrack.album, nextTrack.duration, nextTrack.preview, nextTrack.videoId);
       return;
     }
@@ -4230,7 +4222,6 @@ function playNextTrack() {
     const curIdx = state.results.findIndex(t => t.title && t.title.trim().toLowerCase() === curTitle);
     if (curIdx !== -1 && curIdx + 1 < state.results.length) {
       const nextTrack = state.results[curIdx + 1];
-      showToast(`⏭️ Siguiente canción: ${nextTrack.title}`);
       playFullSong(nextTrack.artist ? (nextTrack.artist.name || nextTrack.artist) : 'Artista', nextTrack.title, nextTrack.coverXl || nextTrack.cover, nextTrack.albumTitle, nextTrack.duration, nextTrack.preview, nextTrack.videoId);
       return;
     }
@@ -4247,12 +4238,9 @@ function playNextTrack() {
     const title = randomTrack.title;
     const cover = randomTrack.coverXl || randomTrack.cover;
     const album = randomTrack.album || randomTrack.albumTitle || 'Éxito';
-    showToast(`🔀 Siguiente aleatoria: ${title} - ${artist}`);
     playFullSong(artist, title, cover, album);
     return;
   }
-
-  showToast('⏭️ No hay más canciones en la lista.');
 }
 
 // RETROCEDER CANCIÓN (REINICIAR O IR A ANTERIOR)
@@ -4269,7 +4257,6 @@ function playPreviousTrack() {
     } else if (state.audio) {
       state.audio.currentTime = 0;
     }
-    showToast('⏮️ Reiniciando pista desde el inicio');
     return;
   }
 
@@ -4278,7 +4265,6 @@ function playPreviousTrack() {
     state.history.pop(); // Pop canción actual
     const prevTrack = state.history.pop();
     if (prevTrack) {
-      showToast(`⏮️ Canción anterior: ${prevTrack.title}`);
       playFullSong(prevTrack.artist, prevTrack.title, prevTrack.cover, prevTrack.album, prevTrack.duration, prevTrack.preview);
       return;
     }
@@ -4316,7 +4302,6 @@ function playPreviousTrack() {
     const curIdx = state.currentAlbum.tracks.findIndex(t => t.title && t.title.trim().toLowerCase() === curTitle);
     if (curIdx > 0) {
       const prevTrack = state.currentAlbum.tracks[curIdx - 1];
-      showToast(`⏮️ Pista anterior: ${prevTrack.title}`);
       playFullSong(prevTrack.artist || state.currentAlbum.artist, prevTrack.title, state.currentAlbum.coverXl, state.currentAlbum.title, prevTrack.duration, prevTrack.preview);
       return;
     }
@@ -4328,7 +4313,6 @@ function playPreviousTrack() {
     const curIdx = state.rankingTracks.findIndex(t => t.title && t.title.trim().toLowerCase() === curTitle);
     if (curIdx > 0) {
       const prevTrack = state.rankingTracks[curIdx - 1];
-      showToast(`⏮️ Éxito anterior: ${prevTrack.title}`);
       playFullSong(prevTrack.artist, prevTrack.title, prevTrack.coverXl || prevTrack.cover, prevTrack.album, prevTrack.duration, prevTrack.preview);
       return;
     }
@@ -4431,13 +4415,6 @@ function toggleCrossfade() {
   state.crossfadeEnabled = !state.crossfadeEnabled;
   state.smartDjEnabled = state.crossfadeEnabled;
   updateCrossfadeUI();
-  if (state.crossfadeEnabled) {
-    showToast('🎚️ Crossfade 10s Activado: Transición continua e ininterrumpida entre canciones.');
-    showTopRightToast('Crossfade 10s', 'Mezcla ultra-suave sin cortes (ideal para pantalla apagada)', 'dj');
-  } else {
-    showToast('⏹️ Crossfade Desactivado: Reproducción estándar.');
-    showTopRightToast('Crossfade Desactivado', 'Corte directo al terminar cada pista', 'info');
-  }
   trackAnalyticsEvent('crossfade_toggled', { enabled: state.crossfadeEnabled });
 }
 
@@ -4804,8 +4781,6 @@ function cyclePlaybackSpeed() {
   if (state.audio) {
     state.audio.playbackRate = state.currentSpeed;
   }
-
-  showToast(`⚡ Velocidad ajustada a ${state.currentSpeed}x`);
 }
 
 function setPlayingState(playing) {
@@ -4893,10 +4868,16 @@ function downloadFile(url, filename) {
   document.body.removeChild(a);
 }
 
+let toastTimeout = null;
 function showToast(message) {
+  if (!toastText || !toastNotification) return;
+  if (toastTimeout) {
+    clearTimeout(toastTimeout);
+    toastTimeout = null;
+  }
   toastText.innerText = message;
   toastNotification.classList.remove('hidden');
-  setTimeout(() => toastNotification.classList.add('hidden'), 4500);
+  toastTimeout = setTimeout(() => toastNotification.classList.add('hidden'), 4000);
 }
 
 // TOAST NOTIFICACIÓN ESQUINA SUPERIOR DERECHA
@@ -5182,9 +5163,8 @@ function renderQueueItems() {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const i = parseInt(btn.getAttribute('data-index'), 10);
-      const removed = state.queue.splice(i, 1)[0];
+      state.queue.splice(i, 1);
       renderQueueItems();
-      showTopRightToast('Eliminado de la cola', removed.title, 'info');
     });
   });
 }
@@ -5210,13 +5190,11 @@ function setupQueueHandlers() {
   if (btnClearQueue) {
     btnClearQueue.addEventListener('click', () => {
       if (!state.queue || state.queue.length === 0) {
-        showToast('ℹ️ La cola de reproducción ya está vacía');
         return;
       }
       if (confirm('¿Estás seguro de que deseas vaciar toda la cola de reproducción?')) {
         state.queue = [];
         renderQueueItems();
-        showTopRightToast('Cola vaciada', 'Se eliminaron las canciones en espera', 'info');
       }
     });
   }
@@ -5985,7 +5963,6 @@ function renderLyrics(data, title, artist) {
 
       p.addEventListener('click', () => {
         seekToTimestamp(item.time);
-        showToast(`⏩ Saltando a ${formatTime(item.time)}`);
       });
 
       frag.appendChild(p);
@@ -6148,7 +6125,6 @@ function startPlaylistPlayback(startIndex, isShuffle = false) {
     updateQueueBadge();
     renderQueueItems();
 
-    showTopRightToast('Modo Aleatorio Activo', `Sonando: ${chosenTrack.title}`, 'shuffle');
     playPlaylistTrack(chosenTrack);
   } else {
     // Modo Secuencial Circular:
@@ -6178,7 +6154,6 @@ function startPlaylistPlayback(startIndex, isShuffle = false) {
     updateQueueBadge();
     renderQueueItems();
 
-    showTopRightToast('Reproduciendo Playlist', `En orden: ${chosenTrack.title}`, 'playlist');
     playPlaylistTrack(chosenTrack);
   }
 }

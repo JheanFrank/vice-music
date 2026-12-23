@@ -366,7 +366,8 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
     const expWords = expLow.replace(/\([^)]*\)/g, '').trim().split(/\s+/).filter(w => w.length >= 2 && !['ft', 'feat', 'el', 'la', 'de'].includes(w));
     const artistList = (artist || '').split(/\s*[x&,]\s*/i).map(normalizeStr).filter(Boolean);
     const priWords = (artistList[0] || normalizeStr(mainArtist)).split(/\s+/).filter(w => w.length >= 3);
-    const badWords = ['slowed', 'reverb', 'mashup', 'megamix', 'mix', 'dj', 'drums', 'drum', 'cover', 'karaoke', 'instrumental', 'acapella', '8d', 'sped', 'nightcore', 'remake', 'beat', 'bootleg', 'flip', 'edit', 'extended', 'intro', 'outro', 'acustico', 'acoustic', 'snippet', 'preview', 'teaser', 'tutorial', 'parodia', 'parody', 'tribute', 'pitch', 'pitched', 'live', 'en vivo', 'mp3_128k', 'free download', 'ai', 'type beat', 'estilo'];
+      const badWords = ['slowed', 'reverb', 'mashup', 'megamix', 'mix', 'dj', 'drums', 'drum', 'cover', 'karaoke', 'instrumental', 'pista', 'acapella', 'acappella', 'sin voz', 'sin voces', 'no vocal', 'no vocals', 'vocal only', 'backing', 'base', 'demo', 'maqueta', '8d', 'sped', 'nightcore', 'remake', 'beat', 'beats', 'producer', 'bootleg', 'flip', 'edit', 'extended', 'intro', 'outro', 'acustico', 'acoustic', 'snippet', 'preview', 'teaser', 'tutorial', 'parodia', 'parody', 'tribute', 'pitch', 'pitched', 'live', 'en vivo', 'mp3_128k', 'free download', 'bass boosted', 'ai', 'type beat', 'estilo'];
+    const strictMetaBadRe = /\b(instrumental|pista|karaoke|sin voz|sin voces|no vocals?|vocal only|acapella|acappella|type beat|backing track|bass boosted|slowed|reverb|mashup|nightcore|remake|parodia|parody|tribute|maqueta|cover)\b/i;
 
     let bestCandidate = null;
     let bestScore = -1;
@@ -377,6 +378,9 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
       if (Math.abs(dur - targetDur) > 6) continue;
 
       const tLow = normalizeStr(c.title || '');
+      const descLow = normalizeStr(c.description || '');
+      const tagsLow = normalizeStr(c.tag_list || '');
+      const permaLow = normalizeStr(c.permalink_url || '');
       // Rechazar etiquetas tipo "(NO KAROL G)" o "(sin Bad Bunny)" salvo cuando esa frase pertenece al título
       let badExclusion = false;
       for (const m of tLow.matchAll(/\b(no|sin|without)\s+([a-z]{3,})/g)) {
@@ -385,6 +389,7 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
       if (badExclusion) continue;
 
       if (badWords.some(bw => new RegExp(`\\b${bw}\\b`).test(tLow) && !expLow.includes(bw))) continue;
+      if (strictMetaBadRe.test(`${descLow} ${tagsLow} ${permaLow}`) && !strictMetaBadRe.test(expLow)) continue;
       if (!expLow.includes('remix') && /\bremix\b/.test(tLow)) continue;
       if (!expWords.length || !expWords.every(w => tLow.includes(w))) continue;
 
@@ -393,11 +398,31 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
       const combined = `${tLow} ${userLow} ${metaArtist}`;
       if (priWords.length && !priWords.every(w => combined.includes(w))) continue;
 
+      // Rechazar pistas cuyo publisher_metadata.artist no coincida con ningún artista real o sea un productor/beatmaker (ej: "Quintana The Producer")
+      if (metaArtist && /\b(producer|beat|beats|karaoke|instrumental|type beat|dj|remix|cover|remake)\b/i.test(metaArtist) && !expLow.includes('remix')) continue;
+      if (metaArtist) {
+        const metaMatchesRealArtist = artistList.some(a => {
+          const aw = a.split(/\s+/).filter(w => w.length >= 3);
+          return aw.length > 0 && aw.every(w => metaArtist.includes(w));
+        });
+        if (!metaMatchesRealArtist) continue;
+      }
+
+      // Si la canción tiene varios artistas (ej: "Bryant Myers x Darell x Almighty x De La Ghetto"), exigir que estén presentes para no colar demos/pistas incompletas
+      if (artistList.length >= 2) {
+        const requiredArtists = artistList.slice(0, 4);
+        const allArtistsPresent = requiredArtists.every(a => {
+          const aw = a.split(/\s+/).filter(w => w.length >= 3);
+          return !aw.length || aw.every(w => combined.includes(w));
+        });
+        if (!allArtistsPresent) continue;
+      }
+
       const allowed = new Set([
         ...expLow.replace(/[^\w\s]/g, ' ').split(/\s+/),
         ...normalizeStr(artist || '').replace(/[^\w\s]/g, ' ').split(/\s+/),
         ...userLow.replace(/[^\w\s]/g, ' ').split(/\s+/),
-        'ft', 'feat', 'x', 'y', 'con', 'the', 'la', 'el', 'de', 'del', 'official', 'audio', 'oficial', 'hd', 'hq', 'topic', 'remix', 'prod'
+        'ft', 'feat', 'x', 'y', 'con', 'the', 'la', 'el', 'de', 'del', 'official', 'audio', 'oficial', 'hd', 'hq', 'topic', 'remix'
       ]);
       const extraWords = tLow.replace(/[^\w\s]/g, ' ').split(/\s+/).filter(w => w.length >= 3 && !allowed.has(w) && !/^\d+$/.test(w));
       if (extraWords.length > 1) continue;
@@ -723,7 +748,7 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
     if (!userWantsFemale && /female version|version femenina|versión femenina|version mujer|versión mujer|cover femenino/i.test(t)) {
       return -9999;
     }
-    if (t.includes('parodia') || t.includes('karaoke') || t.includes('reaccion') || t.includes('reaction') || t.includes('tutorial') || t.includes('1 hour') || t.includes('1 hora') || t.includes('slowed') || t.includes('loop')) {
+    if (t.includes('parodia') || t.includes('karaoke') || t.includes('instrumental') || t.includes('pista') || t.includes('sin voz') || t.includes('type beat') || t.includes('reaccion') || t.includes('reaction') || t.includes('tutorial') || t.includes('1 hour') || t.includes('1 hora') || t.includes('slowed') || t.includes('loop')) {
       return -9999;
     }
     if (BAD_CHANNELS.some(b => ch.includes(normalizeStr(b)))) return -9999;
@@ -864,7 +889,7 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
     }
     
     // Descarte absoluto de covers, homenajes o imitadores
-    if (/cover|homenaje|karaoke|imitador|pista instrumental|acapella/i.test(t)) {
+    if (/cover|homenaje|karaoke|imitador|instrumental|\bpista\b|sin voz|no vocal|type beat|acapella/i.test(t)) {
       return -9999;
     }
 
@@ -922,7 +947,7 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
         const combined = `${t} ${ch}`;
 
         if (BAD_CHANNELS.some(b => ch.includes(normalizeStr(b)))) return { ...c, score: -9999 };
-        if (/cover|homenaje|karaoke|parodia|slowed|1 hour|1 hora|reaction/i.test(t)) return { ...c, score: -9999 };
+        if (/cover|homenaje|karaoke|instrumental|\bpista\b|sin voz|no vocal|type beat|parodia|slowed|1 hour|1 hora|reaction/i.test(t)) return { ...c, score: -9999 };
         if (durationParam > 30 && durationParam !== 180 && c.durSec > 0 && Math.abs(c.durSec - durationParam) > 25) {
           return { ...c, score: -9999 };
         }
@@ -1787,7 +1812,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.7.2', status: 'online', engine: 'Vice Music 3D Coverflow + Seamless Edge-Blend Motion + PC Hover Cinema + Fast Hi-Fi Sync' }));
+      return res.end(JSON.stringify({ version: '8.7.3', status: 'online', engine: 'Vice Music 3D Coverflow + Seamless Edge-Blend Motion + Strict Vocal Check + Clean Notifications' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT

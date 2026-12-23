@@ -345,7 +345,10 @@ async function processDownloadQueue() {
     } catch (err) {
       failCount++;
       console.error('Error al descargar de la cola:', err);
-      showToast(`❌ Error al descargar "${activeDownloadTrack.title}": ${err.message}`);
+      const toastOpts = err.fallbackUrl
+        ? { actionLabel: 'ABRIR EXTERNO (FLAC / 320)', actionUrl: err.fallbackUrl, durationMs: 12000 }
+        : { durationMs: 6500 };
+      showToast(`❌ Error al descargar "${activeDownloadTrack.title}": ${err.message}`, toastOpts);
     }
 
     activeDownloadTrack = null;
@@ -3937,11 +3940,15 @@ async function executeSingleMp3Download(track) {
     const response = await fetch(downloadApiUrl);
     if (!response.ok) {
       let errText = 'Error en el servidor (' + response.status + ')';
+      let fallbackUrl = null;
       try {
         const errJson = await response.json();
         if (errJson && errJson.error) errText = errJson.error;
+        if (errJson && errJson.fallbackUrl) fallbackUrl = errJson.fallbackUrl;
       } catch (_) {}
-      throw new Error(errText);
+      const dlErr = new Error(errText);
+      if (fallbackUrl) dlErr.fallbackUrl = fallbackUrl;
+      throw dlErr;
     }
 
     setDownloadProgress(45, 'Transfiriendo archivo MP3 con carátula HD...', safeName);
@@ -4008,7 +4015,6 @@ async function executeSingleMp3Download(track) {
     }
 
     console.error('[executeSingleMp3Download]', err);
-    showToast('❌ Error al descargar MP3: ' + err.message);
     throw err;
   } finally {
     if (triggerBtn && originalBtnHtml !== null) {
@@ -5121,15 +5127,27 @@ function downloadFile(url, filename) {
 }
 
 let toastTimeout = null;
-function showToast(message) {
+function showToast(message, options = {}) {
   if (!toastText || !toastNotification) return;
   if (toastTimeout) {
     clearTimeout(toastTimeout);
     toastTimeout = null;
   }
-  toastText.innerText = message;
+  toastText.textContent = message;
+  const oldAction = toastNotification.querySelector('.toast-action-btn');
+  if (oldAction) oldAction.remove();
+  if (options && options.actionUrl && /^https?:\/\//i.test(options.actionUrl)) {
+    const a = document.createElement('a');
+    a.className = 'toast-action-btn';
+    a.href = options.actionUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = options.actionLabel || 'ABRIR ENLACE';
+    toastNotification.appendChild(a);
+  }
   toastNotification.classList.remove('hidden');
-  toastTimeout = setTimeout(() => toastNotification.classList.add('hidden'), 4000);
+  const ms = Number(options?.durationMs) || 4000;
+  toastTimeout = setTimeout(() => toastNotification.classList.add('hidden'), ms);
 }
 
 // TOAST NOTIFICACIÓN ESQUINA SUPERIOR DERECHA

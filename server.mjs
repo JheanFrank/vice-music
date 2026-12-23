@@ -1058,11 +1058,13 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
 
 async function getAudioStreamForVideo(videoId, altIds = []) {
   const candidateIds = [videoId, ...(altIds || [])].filter((id, idx, arr) => id && id.length === 11 && arr.indexOf(id) === idx);
+  const ytRecentlyBlocked = ytIosEnvHealth.ok === false && (Date.now() - ytIosEnvHealth.checkedAt < 10 * 60 * 1000);
+  // Si el servidor ya sabe que su IP recibe bloqueo anti-bot, evitar colgar 20s probando 5 alternativas idénticas
+  const maxIdsToTry = ytRecentlyBlocked ? candidateIds.slice(0, 1) : candidateIds;
   let lastError = null;
 
-  for (const vId of candidateIds) {
-    // 1. Motor Primario: YTDL nativo multi-cliente (Tv + WebEmbedded + VisionOS + Mweb)
-    // Conexión directa a googlevideo.com sin desconexiones a mitad de pista
+  for (const vId of maxIdsToTry) {
+    // 1. Motor Primario: YTDL nativo multi-cliente (funciona en redes no bloqueadas / self-hosted)
     try {
       console.log(`[Audio Engine] Usando motor YTDL nativo multi-cliente para [${vId}]...`);
       const stream = ytdlInstance.download(vId, {
@@ -1070,7 +1072,6 @@ async function getAudioStreamForVideo(videoId, altIds = []) {
         quality: 'highestaudio'
       });
 
-      // Validar recepción de audio inmediata sin retardos artificiales
       await new Promise((resolve, reject) => {
         let settled = false;
         const onData = () => {
@@ -1096,82 +1097,123 @@ async function getAudioStreamForVideo(videoId, altIds = []) {
         }, 1200);
       });
 
+      ytIosEnvHealth.ok = true;
+      ytIosEnvHealth.checkedAt = Date.now();
       console.log(`[Audio Engine] Flujo YTDL nativo validado con éxito para [${vId}]`);
       return stream;
     } catch (yErr) {
       console.warn(`[Audio Engine] YTDL nativo falló para [${vId}]:`, yErr.message);
+      if (/confirm you.re not a bot|LOGIN_REQUIRED|Sign in/i.test(String(yErr?.message || ''))) {
+        ytIosEnvHealth.ok = false;
+        ytIosEnvHealth.checkedAt = Date.now();
+        lastError = yErr;
+        break;
+      }
       lastError = yErr;
     }
 
-    // 2. Fallback a instancias de proxy Invidious
-    for (const inst of INVIDIOUS_INSTANCES) {
-      try {
-        const vRes = await fetch(`${inst}/api/v1/videos/${vId}?local=true`, {
-          headers: { 'User-Agent': USER_AGENT },
-          signal: AbortSignal.timeout(2500)
-        });
-        if (!vRes.ok) continue;
-        const vData = await vRes.json();
-        const audioFormats = (vData.adaptiveFormats || []).filter(f => 
-          (f.type && f.type.includes('audio')) || 
-          (f.mimeType && f.mimeType.includes('audio')) ||
-          ['251', '140', '250', '249'].includes(String(f.itag))
-        );
-        // Priorizar mayor bitrate para máxima fidelidad HD (192k Opus / 128k AAC) y nunca itag 139 (48k)
-        audioFormats.sort((a, b) => Number(b.bitrate || b.audioBitrate || 0) - Number(a.bitrate || a.audioBitrate || 0));
-        const format = audioFormats[0];
-        if (format && format.url) {
-          const streamUrl = format.url.startsWith('http') && !format.url.includes(new URL(inst).hostname)
-            ? `${inst}${new URL(format.url).pathname}${new URL(format.url).search}`
-            : format.url;
-          const aRes = await fetch(streamUrl, {
+    // 2. Fallback a instancias Invidious (solo si están activas y sin bloqueo reciente)
+    if (!ytRecentlyBlocked) {
+      for (const inst of INVIDIOUS_INSTANCES) {
+        try {
+          const vRes = await fetch(`${inst}/api/v1/videos/${vId}?local=true`, {
             headers: { 'User-Agent': USER_AGENT },
-            signal: AbortSignal.timeout(180000)
+            signal: AbortSignal.timeout(2200)
           });
-          if (aRes.ok && aRes.body) {
-            console.log(`[Audio Engine] Flujo de audio obtenido exitosamente vía ${inst} para [${vId}] (itag ${format.itag})`);
-            return Readable.fromWeb(aRes.body);
+          if (!vRes.ok) continue;
+          const vData = await vRes.json();
+          const audioFormats = (vData.adaptiveFormats || []).filter(f =>
+            (f.type && f.type.includes('audio')) ||
+            (f.mimeType && f.mimeType.includes('audio')) ||
+            ['251', '140', '250', '249'].includes(String(f.itag))
+          );
+          audioFormats.sort((a, b) => Number(b.bitrate || b.audioBitrate || 0) - Number(a.bitrate || a.audioBitrate || 0));
+          const format = audioFormats[0];
+          if (format && format.url) {
+            const streamUrl = format.url.startsWith('http') && !format.url.includes(new URL(inst).hostname)
+              ? `${inst}${new URL(format.url).pathname}${new URL(format.url).search}`
+              : format.url;
+            const aRes = await fetch(streamUrl, {
+              headers: { 'User-Agent': USER_AGENT },
+              signal: AbortSignal.timeout(180000)
+            });
+            if (aRes.ok && aRes.body) {
+              console.log(`[Audio Engine] Flujo obtenido vía ${inst} para [${vId}] (itag ${format.itag})`);
+              return Readable.fromWeb(aRes.body);
+            }
           }
+        } catch (e) {
+          console.warn(`[Audio Engine] Intento con ${inst} para [${vId}] falló:`, e.message);
         }
-      } catch (e) {
-        console.warn(`[Audio Engine] Intento con ${inst} para [${vId}] falló:`, e.message);
       }
     }
 
-    // 3. Fallback a satélite directo savenow (evita 100% bloqueos de datacenter en Render en descargas consecutivas)
-    try {
-      console.log(`[Audio Engine] Probando satélite directo para [${vId}]...`);
-      const directUrl = await getFullSongMp3Url(vId);
-      if (directUrl) {
-        const dRes = await fetch(directUrl, {
-          headers: { 'User-Agent': USER_AGENT },
-          signal: AbortSignal.timeout(60000)
-        });
-        if (dRes.ok && dRes.body) {
-          console.log(`[Audio Engine] Flujo de audio obtenido exitosamente vía satélite directo para [${vId}]`);
-          return Readable.fromWeb(dRes.body);
+    // 3. Fallback a API savenow.to solo si el usuario configuró SAVENOW_API_KEY en Render
+    if (process.env.SAVENOW_API_KEY) {
+      try {
+        console.log(`[Audio Engine] Probando API savenow configurada para [${vId}]...`);
+        const directUrl = await getFullSongMp3Url(vId);
+        if (directUrl) {
+          const dRes = await fetch(directUrl, {
+            headers: { 'User-Agent': USER_AGENT },
+            signal: AbortSignal.timeout(60000)
+          });
+          if (dRes.ok && dRes.body) {
+            console.log(`[Audio Engine] Flujo obtenido vía savenow API para [${vId}]`);
+            return Readable.fromWeb(dRes.body);
+          }
         }
+      } catch (sErr) {
+        console.warn(`[Audio Engine] savenow API falló para [${vId}]:`, sErr.message);
       }
-    } catch (sErr) {
-      console.warn(`[Audio Engine] Satélite directo falló para [${vId}]:`, sErr.message);
     }
   }
 
   throw lastError || new Error(`No se pudo obtener el audio para ninguno de los videos probados: ${candidateIds.join(', ')}`);
 }
 
+async function tryCustomAudioApi({ artist, title, videoId, duration }) {
+  const endpoint = (process.env.AUDIO_API_URL || '').trim();
+  if (!endpoint) return null;
+  try {
+    const sep = endpoint.includes('?') ? '&' : '?';
+    const url = `${endpoint}${sep}artist=${encodeURIComponent(artist || '')}&title=${encodeURIComponent(title || '')}&videoId=${encodeURIComponent(videoId || '')}&duration=${encodeURIComponent(duration || 0)}`;
+    const headers = { 'User-Agent': USER_AGENT };
+    if (process.env.AUDIO_API_KEY) headers['Authorization'] = `Bearer ${process.env.AUDIO_API_KEY}`;
+    const r = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
+    if (!r.ok || !r.body) return null;
+    const ct = (r.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('audio/') || ct.includes('octet-stream')) {
+      return Readable.fromWeb(r.body);
+    }
+    const data = await r.json().catch(() => null);
+    const directUrl = data?.url || data?.downloadUrl || data?.streamUrl || null;
+    if (directUrl && /^https?:\/\//i.test(directUrl)) {
+      const dr = await fetch(directUrl, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(60000) });
+      if (dr.ok && dr.body) return Readable.fromWeb(dr.body);
+    }
+  } catch (err) {
+    console.warn('[Custom AUDIO_API_URL] Falló:', err.message);
+  }
+  return null;
+}
+
 async function getFullSongMp3Url(videoId) {
   if (audioUrlCache.has(videoId)) {
     return audioUrlCache.get(videoId);
   }
+  const apiKey = (process.env.SAVENOW_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new Error('SAVENOW_API_KEY no configurada');
+  }
 
-  const startRes = await fetch(`https://p.savenow.to/ajax/download.php?format=mp3&url=https://www.youtube.com/watch?v=${videoId}`, {
+  const startRes = await fetch(`https://p.savenow.to/ajax/download.php?format=mp3&apikey=${encodeURIComponent(apiKey)}&url=https://www.youtube.com/watch?v=${videoId}`, {
     headers: { 'User-Agent': USER_AGENT },
     signal: AbortSignal.timeout(12000)
   });
   const startData = await startRes.json();
   if (!startData.success || !startData.progress_url) {
-    throw new Error('Servidor de audio ocupado');
+    throw new Error(startData.error || 'Servidor de audio ocupado');
   }
 
   for (let i = 0; i < 20; i++) {
@@ -1856,7 +1898,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.9.3', status: 'online', engine: 'Vice Music 3D Coverflow + Reliable Background Auto-Next + Clock-Based Crossfade' }));
+      return res.end(JSON.stringify({ version: '8.9.4', status: 'online', engine: 'Vice Music 3D Coverflow + Hybrid MP3 320kbps Cascade (SC + Custom API + Keyed API + YT + External Fallback)' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT
@@ -3090,8 +3132,9 @@ function stripOldId3(mp3Buffer) {
       const encodedFilename = encodeURIComponent(safeFilename);
 
       try {
-        // Enriquecer metadatos automáticamente con Deezer si faltan datos de discografía
-        if (!genre || !track || !releaseDate || !albumArtist || !publisher || !isrc) {
+        // Enriquecer metadatos automáticamente con Deezer y capturar enlace oficial para fallback externo
+        let dzTrackLink = '';
+        if (!genre || !track || !releaseDate || !albumArtist || !publisher || !isrc || !dzTrackLink) {
           try {
             const dzSearchRes = await fetch(`https://api.deezer.com/search?q=${encodeURIComponent(`${artist || ''} ${title || q}`.trim())}&limit=1`, {
               headers: { 'User-Agent': USER_AGENT },
@@ -3100,6 +3143,8 @@ function stripOldId3(mp3Buffer) {
             const dzSearchData = await dzSearchRes.json();
             if (dzSearchData.data && dzSearchData.data[0]) {
               const dzItem = dzSearchData.data[0];
+              if (dzItem.link) dzTrackLink = dzItem.link;
+              else if (dzItem.id) dzTrackLink = `https://www.deezer.com/track/${dzItem.id}`;
               if (!title && dzItem.title) title = dzItem.title;
               if (!artist && dzItem.artist?.name) artist = dzItem.artist.name;
               if (!album && dzItem.album?.title) album = dzItem.album.title;
@@ -3151,35 +3196,47 @@ function stripOldId3(mp3Buffer) {
             }
           } catch (_) {}
         }
-        // Verificar primero si existe fuente oficial verificada en SoundCloud (no afectada por bloqueo anti-bot de YouTube en nube)
+        // Cascada híbrida: 1) SoundCloud oficial verificado -> 2) AUDIO_API_URL configurada -> 3) SAVENOW_API_KEY configurada -> 4) YouTube/Invidious -> 5) Enlace externo Lucida
+        const externalFallbackUrl = dzTrackLink
+          ? `https://lucida.to/?url=${encodeURIComponent(dzTrackLink)}`
+          : `https://lucida.to/?url=${encodeURIComponent(`${artist || ''} ${title || q}`.trim())}`;
         const durationVal = Number(reqUrl.searchParams.get('duration') || 0);
         const scDownload = await resolveOfficialSoundCloud(artist, title || q, durationVal).catch(() => null);
         const scInputUrl = scDownload?.progUrl || scDownload?.hlsUrl || null;
 
         let targetVideoId = (videoIdParam && videoIdParam.length === 11) ? videoIdParam : null;
         let altVideoIds = [];
+        let customApiStream = null;
 
         if (!scInputUrl) {
-          // Resolver con filtros oficiales estrictos y obtener alternativas para tolerancia anti-bot
-          try {
-            const resolved = await resolveFullAudio(artist, title || q, durationVal);
-            if (resolved && resolved.selected) {
-              if (!targetVideoId) {
-                targetVideoId = resolved.selected.id;
+          const ytAlreadyBlocked = ytIosEnvHealth.ok === false && (Date.now() - ytIosEnvHealth.checkedAt < 10 * 60 * 1000);
+          if (!targetVideoId && (!ytAlreadyBlocked || process.env.AUDIO_API_URL || process.env.SAVENOW_API_KEY)) {
+            try {
+              const resolved = await resolveFullAudio(artist, title || q, durationVal);
+              if (resolved && resolved.selected) {
+                if (!targetVideoId) targetVideoId = resolved.selected.id;
+                altVideoIds = (resolved.alternatives || []).filter(id => id !== targetVideoId);
               }
-              altVideoIds = (resolved.alternatives || []).filter(id => id !== targetVideoId);
+            } catch (resErr) {
+              console.warn('[Native MP3 Engine] Error en resolveFullAudio:', resErr.message);
             }
-          } catch (resErr) {
-            console.warn('[Native MP3 Engine] Error en resolveFullAudio:', resErr.message);
           }
 
-          if (!targetVideoId) {
-            res.writeHead(404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-            return res.end(JSON.stringify({ error: 'No se encontró fuente oficial para descargar esta canción.' }));
+          if (process.env.AUDIO_API_URL) {
+            customApiStream = await tryCustomAudioApi({ artist, title: title || q, videoId: targetVideoId, duration: durationVal });
+          }
+
+          if (!customApiStream && !targetVideoId && !process.env.SAVENOW_API_KEY) {
+            res.writeHead(503, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+            return res.end(JSON.stringify({
+              error: 'No hay fuente directa 320 kbps disponible desde Render para esta pista. Abre el enlace externo para descargarla en FLAC / 320.',
+              fallbackUrl: externalFallbackUrl,
+              sourceFallback: 'lucida'
+            }));
           }
         }
 
-        console.log(`[Native MP3 Engine] Generando MP3 320 kbps para "${safeFilename}" (${scInputUrl ? 'SoundCloud oficial verificado' : targetVideoId})...`);
+        console.log(`[Native MP3 Engine] Generando MP3 320 kbps para "${safeFilename}" (${scInputUrl ? 'SoundCloud oficial verificado' : (customApiStream ? 'AUDIO_API_URL' : targetVideoId)})...`);
 
         // Descarga de carátula oficial 1000x1000 en paralelo
         let coverBuf = null;
@@ -3275,8 +3332,20 @@ function stripOldId3(mp3Buffer) {
               try { if (!ffmpeg.stdin.destroyed) ffmpeg.stdin.end(); } catch (_) {}
             }
           })();
+        } else if (customApiStream) {
+          audioStream = customApiStream;
+          ffmpeg = spawn(ffmpegPath, [
+            '-i', 'pipe:0',
+            '-vn',
+            '-c:a', 'libmp3lame',
+            '-b:a', '320k',
+            '-f', 'mp3',
+            'pipe:1'
+          ]);
+          ffmpeg.stdin.on('error', () => {});
+          audioStream.pipe(ffmpeg.stdin);
         } else {
-          console.log(`[Native MP3 Engine] Extrayendo y transmitiendo audio MP3 320 kbps desde YouTube para "${safeFilename}" (${targetVideoId})...`);
+          console.log(`[Native MP3 Engine] Extrayendo audio MP3 320 kbps (híbrido YT/Invidious/Keyed API) para "${safeFilename}" (${targetVideoId})...`);
           try {
             audioStream = await getAudioStreamForVideo(targetVideoId, altVideoIds);
           } catch (ytErr) {
@@ -3285,8 +3354,10 @@ function stripOldId3(mp3Buffer) {
             res.writeHead(isBotBlock ? 503 : 500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
             return res.end(JSON.stringify({
               error: isBotBlock
-                ? 'YouTube bloqueó la extracción desde el servidor en la nube para esta canción. Actualmente solo se pueden descargar pistas con fuente oficial directa verificada en SoundCloud (ej: "No Te Hagas").'
-                : ('Error al obtener audio: ' + msg)
+                ? 'Render no puede extraer esta pista desde YouTube. Usa el enlace externo (FLAC / 320) o configura AUDIO_API_URL / SAVENOW_API_KEY.'
+                : ('Error al obtener audio: ' + msg),
+              fallbackUrl: externalFallbackUrl,
+              sourceFallback: 'lucida'
             }));
           }
 
@@ -3339,8 +3410,10 @@ function stripOldId3(mp3Buffer) {
               res.writeHead(isBotBlock ? 503 : 500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
               res.end(JSON.stringify({
                 error: isBotBlock
-                  ? 'YouTube bloqueó la extracción desde el servidor en la nube para esta canción. Actualmente solo se pueden descargar pistas con fuente oficial directa verificada en SoundCloud.'
-                  : ('Error al obtener audio: ' + msg)
+                  ? 'Render no puede extraer esta pista desde YouTube. Usa el enlace externo (FLAC / 320) o configura AUDIO_API_URL / SAVENOW_API_KEY.'
+                  : ('Error al obtener audio: ' + msg),
+                fallbackUrl: externalFallbackUrl,
+                sourceFallback: 'lucida'
               }));
             } else {
               res.end();

@@ -477,10 +477,21 @@ function attachMotionStreamToVideo(videoEl, videoUrl, slotKey, autoPlay = true, 
   if (!videoEl || !videoUrl) return;
   if (videoEl._attachedMotionUrl === videoUrl && !videoEl.classList.contains('hidden')) {
     if (autoPlay && videoEl.paused) videoEl.play().catch(() => {});
+    if (videoEl.readyState >= 2 && options.onFrameReady) options.onFrameReady();
     return;
   }
   destroyMotionSlot(slotKey, videoEl);
   videoEl._attachedMotionUrl = videoUrl;
+  if (typeof options.onFrameReady === 'function') {
+    const onReady = () => {
+      if (videoEl._attachedMotionUrl === videoUrl) options.onFrameReady();
+    };
+    if (videoEl._frameReadyHandler) {
+      videoEl.removeEventListener('loadeddata', videoEl._frameReadyHandler);
+    }
+    videoEl._frameReadyHandler = onReady;
+    videoEl.addEventListener('loadeddata', onReady, { once: true });
+  }
   if (window.Hls && Hls.isSupported()) {
     const hlsCfg = options.lowRes
       ? { enableWorker: true, startLevel: 0, capLevelToPlayerSize: true, maxBufferLength: 6, maxMaxBufferLength: 10 }
@@ -527,7 +538,7 @@ function resetMotionArtworkUI() {
   }
 }
 
-function applyMotionStreamsForViewport(motionData) {
+function applyMotionStreamsForViewport(motionData, expectedReqId = null) {
   if (!motionData || !motionData.hasMotion || !motionData.videoUrl) {
     resetMotionArtworkUI();
     return;
@@ -536,14 +547,7 @@ function applyMotionStreamsForViewport(motionData) {
   const chosenUrl = portrait
     ? (motionData.tallVideoUrl || motionData.videoUrl)
     : (motionData.squareVideoUrl || motionData.videoUrl);
-  // Usar la misma URL en hero y ambient para compartir caché HLS, pero ambient a resolución mínima (ahorra CPU/GPU y ancho de banda)
-  if (amHeroMotionVideo) {
-    attachMotionStreamToVideo(amHeroMotionVideo, chosenUrl, 'amHero', state.isPlaying, { lowRes: false });
-  }
-  if (amAmbientMotionVideo) {
-    attachMotionStreamToVideo(amAmbientMotionVideo, chosenUrl, 'amAmbient', state.isPlaying, { lowRes: true });
-  }
-  // En modo pantalla completa .am-cover-stage está oculto: no decodificar un tercer video HLS redundante
+  // En modo pantalla completa .am-cover-stage permanece visible con portada HD hasta que el PRIMER frame de video esté decodificado
   if (hlsMotion) {
     try { hlsMotion.destroy(); } catch (_) {}
     hlsMotion = null;
@@ -556,8 +560,21 @@ function applyMotionStreamsForViewport(motionData) {
       amMotionVideo.classList.add('hidden');
     } catch (_) {}
   }
-  if (appleMusicModal) appleMusicModal.classList.add('has-motion-fullscreen');
-  if (amCoverImg) amCoverImg.style.opacity = '0';
+  const revealFullscreen = () => {
+    if (expectedReqId !== null && expectedReqId !== motionRequestId) return;
+    if (appleMusicModal) appleMusicModal.classList.add('has-motion-fullscreen');
+    if (amCoverImg) amCoverImg.style.opacity = '0';
+    // Cargar fondo difuminado de baja resolución recién cuando el video principal ya está decodificado (arranque 2x más rápido!)
+    if (amAmbientMotionVideo) {
+      attachMotionStreamToVideo(amAmbientMotionVideo, chosenUrl, 'amAmbient', state.isPlaying, { lowRes: true });
+    }
+  };
+  if (amHeroMotionVideo) {
+    attachMotionStreamToVideo(amHeroMotionVideo, chosenUrl, 'amHero', state.isPlaying, { lowRes: false, onFrameReady: revealFullscreen });
+  } else if (amAmbientMotionVideo) {
+    attachMotionStreamToVideo(amAmbientMotionVideo, chosenUrl, 'amAmbient', state.isPlaying, { lowRes: true });
+    if (appleMusicModal) appleMusicModal.classList.add('has-motion-fullscreen');
+  }
 }
 
 async function fetchMotionArtworkCached(artist, album, title) {
@@ -5620,7 +5637,7 @@ async function fetchMotionArtwork(artist, album, title) {
     if (reqId !== motionRequestId) return;
     if (data && data.hasMotion && data.videoUrl) {
       appleMusicState.currentMotion = data;
-      applyMotionStreamsForViewport(data);
+      applyMotionStreamsForViewport(data, reqId);
       return;
     }
   } catch (err) {

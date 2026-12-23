@@ -6897,7 +6897,7 @@ body {
 }
 
 /* PC: ocultar toda la interfaz sobre la carátula en video; aparece al entrar el cursor y se oculta apenas sale */
-@media (hover: hover) and (pointer: fine) {
+@media (hover: hover) and (pointer: fine) and (min-width: 769px) {
   .apple-music-modal.has-motion-fullscreen:not(.am-tab-lyrics-open):not(.am-menu-open):not(.am-pointer-inside) .am-top-bar,
   .apple-music-modal.has-motion-fullscreen:not(.am-tab-lyrics-open):not(.am-menu-open):not(.am-pointer-inside) .am-track-info,
   .apple-music-modal.has-motion-fullscreen:not(.am-tab-lyrics-open):not(.am-menu-open):not(.am-pointer-inside) .am-controls-footer,
@@ -6907,7 +6907,7 @@ body {
   }
 }
 
-/* Móvil / vertical: SIEMPRE completo (con o sin barra de navegación de Brave/Safari) + fundido suave arriba/abajo */
+/* Móvil / vertical: SIEMPRE completo (con o sin barra de navegación de Brave/Safari) sobre fondo vivo luminoso */
 @media (max-width: 768px), (max-aspect-ratio: 1/1) {
   .apple-music-modal.has-motion-fullscreen .am-hero-motion:not(.hidden) {
     display: block !important;
@@ -6916,8 +6916,8 @@ body {
     height: 100% !important;
     object-fit: contain !important;
     object-position: center 44% !important;
-    -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 7%, #000 88%, transparent 100%);
-    mask-image: linear-gradient(180deg, transparent 0%, #000 7%, #000 88%, transparent 100%);
+    -webkit-mask-image: none;
+    mask-image: none;
   }
   .apple-music-modal.has-motion-fullscreen .am-ambient-motion {
     inset: -8% !important;
@@ -6925,7 +6925,7 @@ body {
     height: 116% !important;
     object-fit: cover !important;
     object-position: center center !important;
-    filter: blur(44px) brightness(0.58) saturate(1.28) !important;
+    filter: blur(44px) brightness(0.8) saturate(1.15) !important;
     opacity: 0.96 !important;
   }
 }

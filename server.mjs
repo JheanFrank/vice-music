@@ -531,6 +531,7 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
     return INFLIGHT_FULLAUDIO_MAP.get(cacheKey);
   }
   const ytWork = (async () => {
+  const userWantsLofi = /lofi|lo-fi|lo fi/i.test(`${title} ${artist}`);
   const isRemixRequest = /remix|rmx/i.test(`${title} ${artist}`);
   const userWantsFemale = /female|mujer|femenin/i.test(`${title} ${artist}`);
   const userWantsLive = /en vivo|live|concierto|en directo/i.test(`${title} ${artist}`);
@@ -899,8 +900,8 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
       s += 350; // Gran bonificación si dura alrededor de 5 minutos (duración estándar de Ojalá 5:05)
     }
     
-    // Descarte absoluto de covers, homenajes o imitadores
-    if (/cover|homenaje|karaoke|imitador|instrumental|\bpista\b|sin voz|no vocal|type beat|acapella/i.test(t)) {
+    // Descarte absoluto de covers, homenajes, lofi o imitadores
+    if (/cover|homenaje|karaoke|imitador|instrumental|\bpista\b|sin voz|no vocal|type beat|acapella/i.test(t) || (!userWantsLofi && /\blofi\b|\blo-fi\b|\blo fi\b/i.test(t))) {
       return -9999;
     }
 
@@ -917,9 +918,21 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
       s -= 250; // Penalización severa a video oficial con skits de diálogo, disparos y compresión
     }
     
-    // Bonificación MASIVA para canales oficiales de entrega discográfica (Topic / VEVO / Artista)
-    if (c.isTopic || ch.endsWith(' - topic') || ch.includes('topic')) {
-      s += 850; // Topic es 100% el master de estudio idéntico al preview de Deezer/Spotify
+    // Bonificación MASIVA solo para Topic / VEVO / Artista REAL (evita Topics impostores como "Matheo Alba - Topic" subiendo "La Plena (W Sound 05)")
+    const isAnyTopic = c.isTopic || ch.endsWith(' - topic') || ch.includes('topic');
+    const topicArtistPart = ch.replace(/\s*-\s*topic$/i, '').replace(/\btopic\b/gi, '').trim();
+    const isMatchingTopic = isAnyTopic && (
+      !topicArtistPart ||
+      topicArtistPart.includes('various artists') ||
+      allArtistNames.some(aName => {
+        const an = normalizeStr(aName);
+        return an.length >= 2 && (topicArtistPart.includes(an) || an.includes(topicArtistPart));
+      })
+    );
+    if (isMatchingTopic) {
+      s += 850; // Topic del artista real: master de estudio idéntico al preview
+    } else if (isAnyTopic) {
+      s -= 900; // Topic ajeno/cover (no coincide con ninguno de los artistas)
     } else if (ch.includes('vevo')) {
       s += 320; // Canal oficial VEVO discográfico con audio nítido garantizado
     } else if (isOfficialArtistChannel) {
@@ -945,20 +958,32 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
 
   let scored = rankCandidates(uniqueCandidates);
 
-  // Segunda oleada dirigida SOLO si Deezer reveló colaboradores nuevos, no hay candidatos fuertes o falló la búsqueda base
+  // Segunda oleada dirigida SOLO si wave 1 no entregó ya un master oficial/artista con todos los colaboradores y duración exacta
+  const top1 = scored[0] || null;
+  const top1Ch = top1 ? normalizeStr(top1.channel) : '';
+  const top1AllArtists = top1 ? allArtistNames.every(aName => {
+    const aWords = normalizeStr(aName).split(/\s+/).filter(w => w.length >= 3 && !ARTIST_STOP_WORDS.has(w));
+    return aWords.length === 0 || aWords.some(w => new RegExp('\\b' + w + '\\b', 'i').test(normalizeStr(`${top1.title} ${top1.channel}`)));
+  }) : false;
+  const top1DurExact = top1 && (durationParam <= 30 || durationParam === 180 || (top1.durSec > 0 && Math.abs(top1.durSec - durationParam) <= 4));
+  const top1Official = top1 && (top1Ch.includes('vevo') || (top1.isTopic && top1.score >= 1500) || allArtistNames.some(aName => top1Ch.includes(normalizeStr(aName))));
+  const hasWave1Lock = Boolean(top1 && top1AllArtists && top1DurExact && top1Official && top1.score >= 1400);
+
   const extraYtQueries = [];
-  if (hasNewCollabs) {
-    const cleanCollabs = allArtistNames.slice(1).filter(a => !ARTIST_STOP_WORDS.has(normalizeStr(a))).join(' ');
-    if (cleanCollabs) {
-      pushQuery(extraYtQueries, `${primaryArtist} ${cleanCollabs} ${cleanTitle} audio oficial`, false);
+  if (!hasWave1Lock) {
+    if (hasNewCollabs) {
+      const cleanCollabs = allArtistNames.slice(1).filter(a => !ARTIST_STOP_WORDS.has(normalizeStr(a))).join(' ');
+      if (cleanCollabs) {
+        pushQuery(extraYtQueries, `${primaryArtist} ${cleanCollabs} ${cleanTitle} audio oficial`, false);
+      }
+      if (extractedFromFeat.length === 0) {
+        pushQuery(extraYtQueries, `${cleanTitle} ${allArtistNames.slice(0, 3).join(' ')} audio`, false);
+      }
     }
-    if (extractedFromFeat.length === 0) {
-      pushQuery(extraYtQueries, `${cleanTitle} ${allArtistNames.slice(0, 3).join(' ')} audio`, false);
+    if (uniqueCandidates.length === 0 || scored.length === 0 || scored[0].score < 1200 || hasNewCollabs) {
+      if (isrc) pushQuery(extraYtQueries, isrc, true);
+      pushQuery(extraYtQueries, `${cleanArtist} ${cleanTitle} ${isRemixRequest ? 'Remix' : ''} lyric video letra`, false);
     }
-  }
-  if (uniqueCandidates.length === 0 || scored.length === 0 || scored[0].score < 1200 || hasNewCollabs) {
-    if (isrc) pushQuery(extraYtQueries, isrc, true);
-    pushQuery(extraYtQueries, `${cleanArtist} ${cleanTitle} ${isRemixRequest ? 'Remix' : ''} lyric video letra`, false);
   }
   if (extraYtQueries.length > 0) {
     const extraResults = await Promise.all(extraYtQueries.map(sq => fetchYtCandidates(sq.q, sq.isIsrc)));
@@ -987,7 +1012,7 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
         const combined = `${t} ${ch}`;
 
         if (BAD_CHANNELS.some(b => ch.includes(normalizeStr(b)))) return { ...c, score: -9999 };
-        if (/cover|homenaje|karaoke|instrumental|\bpista\b|sin voz|no vocal|type beat|parodia|slowed|1 hour|1 hora|reaction/i.test(t)) return { ...c, score: -9999 };
+        if (/cover|homenaje|karaoke|instrumental|\bpista\b|sin voz|no vocal|type beat|parodia|slowed|1 hour|1 hora|reaction/i.test(t) || (!userWantsLofi && /\blofi\b|\blo-fi\b|\blo fi\b/i.test(t))) return { ...c, score: -9999 };
         if (durationParam > 30 && durationParam !== 180 && c.durSec > 0 && Math.abs(c.durSec - durationParam) > 25) {
           return { ...c, score: -9999 };
         }
@@ -1039,25 +1064,28 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
     }
   }
 
-  // Filtrar en paralelo top 6 mejores candidatos primero (respuesta rápida), y expandir hasta 14 si ninguno es incrustable
-  const rankedList = (scored.length > 0 ? scored : fallbackScored).slice(0, 14);
+  // Filtrar en paralelo top 6 primero (0ms extra en canciones normales); expandir 6->16->28 solo si todos los top están bloqueados (ej: LatinAutor)
+  const rankedList = (scored.length > 0 ? scored : fallbackScored).slice(0, 28);
   if (selected && !rankedList.some(c => c.id === selected.id)) {
     rankedList.unshift(selected);
   }
   if (rankedList.length > 0) {
     try {
-      const batch1 = rankedList.slice(0, 6);
-      let embedResults = await Promise.all(
-        batch1.map(async (c) => ({ c, ok: await isVideoEmbeddable(c.id) }))
-      );
-      let confirmedPlayable = embedResults.filter(r => r.ok === true).map(r => r.c);
-      if (confirmedPlayable.length === 0 && rankedList.length > 6) {
-        const batch2 = rankedList.slice(6, 14);
-        const res2 = await Promise.all(
-          batch2.map(async (c) => ({ c, ok: await isVideoEmbeddable(c.id) }))
+      const slices = [
+        rankedList.slice(0, 6),
+        rankedList.slice(6, 16),
+        rankedList.slice(16, 28)
+      ];
+      let embedResults = [];
+      let confirmedPlayable = [];
+      for (const batch of slices) {
+        if (batch.length === 0) break;
+        const batchRes = await Promise.all(
+          batch.map(async (c) => ({ c, ok: await isVideoEmbeddable(c.id) }))
         );
-        embedResults = embedResults.concat(res2);
+        embedResults = embedResults.concat(batchRes);
         confirmedPlayable = embedResults.filter(r => r.ok === true).map(r => r.c);
+        if (confirmedPlayable.length > 0) break;
       }
       if (confirmedPlayable.length > 0) {
         selected = confirmedPlayable[0];
@@ -1928,7 +1956,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.9.5', status: 'online', engine: 'Vice Music 3D Coverflow + Fast Parallel FullAudio & Escaped Embed Verifier' }));
+      return res.end(JSON.stringify({ version: '8.9.6', status: 'online', engine: 'Vice Music 3D Coverflow + Strict Artist-Topic & Fast Wave1-Lock FullAudio' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT

@@ -1105,10 +1105,14 @@ function onYtStateChange(event, playerRef) {
     }
   } else if (event.data === 0) { // ENDED
     if (state.isCrossfading) {
-      if (state.nextQueuedMode === 'native' || state.nextQueuedMode === 'yt_dual') {
+      const fadeNativeReady = state.nextQueuedMode === 'native' && state.fadeAudio && (state.fadeAudio.src || state.fadeAudio._hlsInstance) && !state.fadeAudio.paused;
+      const fadeYtReady = state.nextQueuedMode === 'yt_dual' && ytFadePlayer && ytFadeIsPlaying;
+      if (fadeNativeReady || fadeYtReady) {
         completeCrossfade();
+        return;
       }
-      return;
+      // Jamás tragar ENDED si el fade quedó a medias o en pestaña en segundo plano
+      cancelCrossfade();
     }
     setPlayingState(false);
     stopYtProgress();
@@ -1116,7 +1120,8 @@ function onYtStateChange(event, playerRef) {
     currentTimeLabel.innerText = '00:00';
     progressFill.style.width = '0%';
     progressThumb.style.left = '0%';
-    setTimeout(() => playNextTrack(), 300);
+    // Avanzar de inmediato sin setTimeout (los navegadores frenan timers en segundo plano)
+    playNextTrack();
   }
 }
 
@@ -3292,22 +3297,7 @@ function primeAudioPlayback() {
 // PRE-CARGAR LA SIGUIENTE CANCIÓN PARA TRANSICIÓN FLUIDA CON PANTALLA APAGADA
 function prefetchNextTrack() {
   try {
-    let nextTrack = null;
-    if (state.queue && state.queue.length > 0) {
-      nextTrack = state.queue[0];
-    } else if (state.currentMode === 'playlist' && state.userPlaylist && state.userPlaylist.length > 0) {
-      const curIdx = state.activeCoverflowIndex;
-      if (curIdx + 1 < state.userPlaylist.length) {
-        nextTrack = state.userPlaylist[curIdx + 1];
-      }
-    } else if (state.currentAlbum && Array.isArray(state.currentAlbum.tracks)) {
-      const curTitle = state.currentTrack ? state.currentTrack.title.trim().toLowerCase() : '';
-      const curIdx = state.currentAlbum.tracks.findIndex(t => t.title && t.title.trim().toLowerCase() === curTitle);
-      if (curIdx !== -1 && curIdx + 1 < state.currentAlbum.tracks.length) {
-        nextTrack = state.currentAlbum.tracks[curIdx + 1];
-      }
-    }
-
+    const nextTrack = (typeof getUpcomingTrack === 'function') ? getUpcomingTrack() : null;
     if (nextTrack && (!nextTrack.videoId || !nextTrack.scChecked) && !nextTrack._prefetching) {
       nextTrack._prefetching = true;
       const durParam = nextTrack.duration || 0;
@@ -4446,7 +4436,14 @@ function setupAudioElementListeners(audioEl) {
       return;
     }
     if (state.isCrossfading) {
-      completeCrossfade();
+      const fadeNativeReady = state.nextQueuedMode === 'native' && state.fadeAudio && (state.fadeAudio.src || state.fadeAudio._hlsInstance) && !state.fadeAudio.paused;
+      const fadeYtReady = state.nextQueuedMode === 'yt_dual' && ytFadePlayer && ytFadeIsPlaying;
+      if (fadeNativeReady || fadeYtReady) {
+        completeCrossfade();
+      } else {
+        cancelCrossfade();
+        playNextTrack();
+      }
     } else {
       playNextTrack();
     }
@@ -4492,6 +4489,16 @@ function setupAudioElementListeners(audioEl) {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     resumeMotionArtworkAndEdges();
+    // Si la canción terminó mientras la pestaña/pantalla estaba suspendida y el navegador pausó el evento, avanzar de inmediato
+    if (state.currentTrack) {
+      const ytEnded = (state.playbackSource === 'full' || state.playbackSource === 'full_yt') && ytPlayer && typeof ytPlayer.getPlayerState === 'function' && ytPlayer.getPlayerState() === 0;
+      const audioEnded = state.playbackSource === 'full_stream' && state.activeAudio && state.activeAudio.ended && !(state.activeAudio.src || '').startsWith('data:audio/wav');
+      if (ytEnded || audioEnded) {
+        cancelCrossfade();
+        playNextTrack();
+        return;
+      }
+    }
   }
   if (state.currentTrack && state.isPlaying) {
     updateMediaSession(state.currentTrack);
@@ -4504,18 +4511,17 @@ document.addEventListener('visibilitychange', () => {
 function runVolumeFadeInAudio(audioEl, ms = 3000) {
   if (!audioEl) return;
   if (fadeInInterval) { clearInterval(fadeInInterval); fadeInInterval = null; }
-  const steps = Math.max(10, Math.round(ms / 80));
-  let i = 0;
+  const startTs = Date.now();
   audioEl.volume = 0;
   fadeInInterval = setInterval(() => {
-    i++;
     if (audioEl !== state.activeAudio || state.isCrossfading) {
       clearInterval(fadeInInterval);
       fadeInInterval = null;
       return;
     }
-    audioEl.volume = Math.min(1, i / steps);
-    if (i >= steps) {
+    const progress = Math.min(1, (Date.now() - startTs) / ms);
+    audioEl.volume = progress;
+    if (progress >= 1) {
       audioEl.volume = 1;
       clearInterval(fadeInInterval);
       fadeInInterval = null;
@@ -4526,18 +4532,17 @@ function runVolumeFadeInAudio(audioEl, ms = 3000) {
 function runVolumeFadeInYt(player, ms = 3000) {
   if (!player || typeof player.setVolume !== 'function') return;
   if (fadeInInterval) { clearInterval(fadeInInterval); fadeInInterval = null; }
-  const steps = Math.max(10, Math.round(ms / 80));
-  let i = 0;
+  const startTs = Date.now();
   try { player.setVolume(0); } catch (_) {}
   fadeInInterval = setInterval(() => {
-    i++;
     if (player !== ytPlayer || state.isCrossfading) {
       clearInterval(fadeInInterval);
       fadeInInterval = null;
       return;
     }
-    try { player.setVolume(Math.min(100, Math.round((i / steps) * 100))); } catch (_) {}
-    if (i >= steps) {
+    const progress = Math.min(1, (Date.now() - startTs) / ms);
+    try { player.setVolume(Math.round(progress * 100)); } catch (_) {}
+    if (progress >= 1) {
       try { player.setVolume(100); } catch (_) {}
       clearInterval(fadeInInterval);
       fadeInInterval = null;
@@ -4777,22 +4782,33 @@ function startSoftFadeTransition(remainingSec) {
   if (state.isCrossfading) return;
   const nextTrack = state.nextQueuedTrack;
   if (!nextTrack) return;
+  // Si la pestaña está en segundo plano, saltar fade de temporizador para evitar que Chrome/Brave pause el avance
+  if (document.hidden) {
+    const target = nextTrack;
+    const wasQueueFirst = state.queue && state.queue[0] === target;
+    cancelCrossfade();
+    if (wasQueueFirst) {
+      state.queue.shift();
+      updateQueueBadge();
+      renderQueueItems();
+    }
+    playFullSong(target.artist, target.title, target.coverXl || target.cover, target.album || target.albumTitle, target.duration, target.preview, target.videoId || target.video_id);
+    return;
+  }
   state.isCrossfading = true;
   const isYt = (state.playbackSource === 'full' || state.playbackSource === 'full_yt') && ytPlayer && typeof ytPlayer.setVolume === 'function';
   const fadeMs = Math.max(1200, Math.min(4800, Math.round((remainingSec - 0.5) * 1000)));
-  const totalSteps = Math.max(12, Math.round(fadeMs / 100));
-  let step = 0;
+  const startTs = Date.now();
 
   if (crossfadeInterval) clearInterval(crossfadeInterval);
   crossfadeInterval = setInterval(() => {
-    step++;
-    const progress = Math.min(1, step / totalSteps);
+    const progress = Math.min(1, (Date.now() - startTs) / fadeMs);
     if (isYt) {
       try { ytPlayer.setVolume(Math.round(Math.max(0, 100 * (1 - progress)))); } catch (_) {}
     } else if (state.activeAudio) {
       state.activeAudio.volume = Math.max(0, 1 - progress);
     }
-    if (step >= totalSteps) {
+    if (progress >= 1) {
       clearInterval(crossfadeInterval);
       crossfadeInterval = null;
       const target = nextTrack;
@@ -4841,30 +4857,28 @@ function startDualYtCrossfade() {
     return;
   }
 
-  let waited = 0;
+  const waitStartTs = Date.now();
   const waitStart = setInterval(() => {
-    waited += 120;
     if (!state.isCrossfading) {
       clearInterval(waitStart);
       return;
     }
     if (ytFadeIsPlaying) {
       clearInterval(waitStart);
-      let step = 0;
-      const totalSteps = 100;
+      const fadeStartTs = Date.now();
+      const fadeMs = 10000;
       if (crossfadeInterval) clearInterval(crossfadeInterval);
       crossfadeInterval = setInterval(() => {
-        step++;
-        const progress = Math.min(1, step / totalSteps);
+        const progress = Math.min(1, (Date.now() - fadeStartTs) / fadeMs);
         try { outYt.setVolume(Math.round(Math.max(0, 100 * (1 - progress)))); } catch (_) {}
         try { inYt.setVolume(Math.round(Math.min(100, 100 * progress))); } catch (_) {}
-        if (step >= totalSteps) {
+        if (progress >= 1) {
           clearInterval(crossfadeInterval);
           crossfadeInterval = null;
           completeCrossfade();
         }
       }, 100);
-    } else if (waited >= 3600) {
+    } else if (Date.now() - waitStartTs >= 3600) {
       clearInterval(waitStart);
       try { inYt.pauseVideo(); } catch (_) {}
       state.isCrossfading = false;
@@ -4890,13 +4904,12 @@ function start10sCrossfade() {
 
   state.fadeAudio.volume = 0;
   state.fadeAudio.play().then(() => {
-    let step = 0;
-    const totalSteps = 100;
+    const fadeStartTs = Date.now();
+    const fadeMs = 10000;
     if (crossfadeInterval) clearInterval(crossfadeInterval);
 
     crossfadeInterval = setInterval(() => {
-      step++;
-      const progress = step / totalSteps;
+      const progress = Math.min(1, (Date.now() - fadeStartTs) / fadeMs);
 
       if (isYt) {
         try { ytPlayer.setVolume(Math.round(Math.max(0, 100 * (1 - progress)))); } catch (_) {}
@@ -4908,7 +4921,7 @@ function start10sCrossfade() {
         state.fadeAudio.volume = Math.min(1, progress);
       }
 
-      if (step >= totalSteps) {
+      if (progress >= 1) {
         clearInterval(crossfadeInterval);
         crossfadeInterval = null;
         completeCrossfade();

@@ -66,7 +66,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,400;0,700;0,900;1,900&family=Orbitron:wght@600;900&family=Plus+Jakarta+Sans:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=8720">
+  <link rel="stylesheet" href="style.css?v=8800">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
 </head>
 <body>
@@ -91,7 +91,7 @@
       <div class="brand-text">
         <div style="display: flex; align-items: center; gap: 0.6rem;">
           <h1 class="logo-title">VICE<span>MUSIC</span></h1>
-          <span class="version-badge" id="versionBadge" title="Versión de Vice Music">v8.7.3</span>
+          <span class="version-badge" id="versionBadge" title="Versión de Vice Music">v8.8.0</span>
         </div>
         <p class="tagline">LEONIDA STATE // FULL ALBUMS & LOSSLESS VAULT</p>
       </div>
@@ -576,14 +576,15 @@
 
   <!-- Motor de Audio Completo Oficial (200x200 en viewport detrás del fondo para evitar bloqueo de autoplay y suspensión background en iOS) -->
   <div id="hiddenYtWrapper" style="position: fixed; bottom: 0; right: 0; width: 200px; height: 200px; opacity: 0.02; pointer-events: none; z-index: 1; overflow: hidden;">
-    <div id="ytPlayerSlot"></div>
+    <div id="ytPlayerSlot" style="position: absolute; inset: 0;"></div>
+    <div id="ytPlayerSlotB" style="position: absolute; inset: 0;"></div>
   </div>
 
   <!-- Modal Apple Music Pantalla Completa (Now Playing + Moving Cover + Live Synced Lyrics) -->
   <div id="appleMusicModal" class="apple-music-modal hidden" role="dialog" aria-modal="true">
     <div class="am-bg-stage" id="amBgStage" aria-hidden="true">
       <div class="am-ambient-bg" id="amAmbientBg"></div>
-      <video id="amAmbientMotionVideo" class="am-ambient-motion hidden" autoplay loop muted playsinline crossorigin="anonymous"></video>
+      <canvas id="amAmbientCanvas" class="am-ambient-canvas hidden" width="240" height="240"></canvas>
       <video id="amHeroMotionVideo" class="am-hero-motion hidden" autoplay loop muted playsinline crossorigin="anonymous"></video>
     </div>
     <div class="am-glass-overlay"></div>
@@ -973,6 +974,6 @@
   <audio id="audioElementB" preload="auto" playsinline webkit-playsinline></audio>
   
   <script src="https://www.youtube.com/iframe_api"></script>
-  <script src="app.js?v=8730"></script>
+  <script src="app.js?v=8800"></script>
 </body>
 </html>

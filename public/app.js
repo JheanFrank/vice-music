@@ -445,7 +445,7 @@ const amCoverCard = document.getElementById('amCoverCard');
 const amCoverImg = document.getElementById('amCoverImg');
 const amMotionVideo = document.getElementById('amMotionVideo');
 const amBgStage = document.getElementById('amBgStage');
-const amAmbientMotionVideo = document.getElementById('amAmbientMotionVideo');
+const amAmbientCanvas = document.getElementById('amAmbientCanvas');
 const amHeroMotionVideo = document.getElementById('amHeroMotionVideo');
 const amCoverGlow = document.getElementById('amCoverGlow');
 let hlsMotion = null;
@@ -454,123 +454,186 @@ const motionArtworkClientCache = new Map();
 const lyricsMemoryCache = new Map();
 let motionRequestId = 0;
 let lyricsRequestId = 0;
-let edgeSampleTimer = null;
-let edgeSampleCanvas = null;
-let edgeSampleCtx = null;
-let lastEdgeRgb = null;
+let ambientCanvasCtx = null;
+let ambientRvfcId = null;
+let ambientRafId = null;
+let ambientLoopActive = false;
+let ambientLoopVideo = null;
+let ambientCoverRendered = false;
+let ambientCanvasTainted = false;
 const SC_CACHE_TTL_MS = 40 * 60 * 1000;
 const isPortraitMotionViewport = () => window.matchMedia('(max-width: 768px), (max-aspect-ratio: 1/1)').matches;
 
-function avgStripRgb(data, w, x0, y0, x1, y1) {
-  let r = 0, g = 0, b = 0, count = 0;
-  for (let y = y0; y < y1; y++) {
-    for (let x = x0; x < x1; x++) {
-      const idx = (y * w + x) * 4;
-      if (data[idx + 3] < 20) continue;
-      r += data[idx];
-      g += data[idx + 1];
-      b += data[idx + 2];
-      count++;
-    }
+function getAmbientCanvasCtx() {
+  if (!amAmbientCanvas) return null;
+  if (!ambientCanvasCtx) {
+    ambientCanvasCtx = amAmbientCanvas.getContext('2d', { alpha: false });
   }
-  if (!count) return null;
-  return [r / count, g / count, b / count];
+  return ambientCanvasCtx;
 }
 
-function blendRgb(prev, next, factor = 0.65) {
-  if (!prev) return next;
-  return [
-    prev[0] + (next[0] - prev[0]) * factor,
-    prev[1] + (next[1] - prev[1]) * factor,
-    prev[2] + (next[2] - prev[2]) * factor
-  ];
-}
-
-function rgbStr(rgb) {
-  return `rgb(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])})`;
-}
-
-function applyEdgeGradient(topRgb, bottomRgb, leftRgb, rightRgb, midRgb) {
-  if (!amBgStage) return;
-  const portrait = isPortraitMotionViewport();
-  const grad = portrait
-    ? `linear-gradient(180deg, ${rgbStr(topRgb)} 0%, ${rgbStr(topRgb)} 34%, ${rgbStr(midRgb)} 52%, ${rgbStr(bottomRgb)} 70%, ${rgbStr(bottomRgb)} 100%)`
-    : `linear-gradient(90deg, ${rgbStr(leftRgb)} 0%, ${rgbStr(leftRgb)} 26%, ${rgbStr(midRgb)} 50%, ${rgbStr(rightRgb)} 74%, ${rgbStr(rightRgb)} 100%)`;
-  amBgStage.style.setProperty('--am-edge-grad', grad);
-  if (appleMusicModal) appleMusicModal.classList.add('has-edge-color');
-}
-
-function sampleEdgeColorsFromMedia(mediaEl, smooth = false) {
-  if (!mediaEl || !amBgStage) return false;
+function drawAmbientFrameFromMedia(mediaEl) {
+  if (!mediaEl || !amAmbientCanvas || !amBgStage || ambientCanvasTainted) return false;
   const isVideo = mediaEl.tagName === 'VIDEO';
   const mw = isVideo ? mediaEl.videoWidth : mediaEl.naturalWidth;
   const mh = isVideo ? mediaEl.videoHeight : mediaEl.naturalHeight;
   if (!mw || !mh) return false;
   if (isVideo && mediaEl.readyState < 2) return false;
+  const ctx = getAmbientCanvasCtx();
+  if (!ctx) return false;
+
   try {
-    if (!edgeSampleCanvas) {
-      edgeSampleCanvas = document.createElement('canvas');
-      edgeSampleCanvas.width = 40;
-      edgeSampleCanvas.height = 40;
-      edgeSampleCtx = edgeSampleCanvas.getContext('2d', { willReadFrequently: true });
+    const W = amAmbientCanvas.width;
+    const H = amAmbientCanvas.height;
+    const canvasRect = amAmbientCanvas.getBoundingClientRect();
+    if (!canvasRect.width || !canvasRect.height) return false;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    let dx = 0, dy = 0, dw = W, dh = H;
+    if (isVideo) {
+      const hr = mediaEl.getBoundingClientRect();
+      if (hr.width > 1 && hr.height > 1) {
+        dx = ((hr.left - canvasRect.left) / canvasRect.width) * W;
+        dy = ((hr.top - canvasRect.top) / canvasRect.height) * H;
+        dw = (hr.width / canvasRect.width) * W;
+        dh = (hr.height / canvasRect.height) * H;
+      }
+    } else {
+      // Portada estática como pre-relleno: cubrir todo el lienzo suavemente
+      const scale = Math.max(canvasRect.width / mw, canvasRect.height / mh);
+      const sw = mw * scale;
+      const sh = mh * scale;
+      ctx.drawImage(mediaEl, ((canvasRect.width - sw) / 2 / canvasRect.width) * W, ((canvasRect.height - sh) / 2 / canvasRect.height) * H, (sw / canvasRect.width) * W, (sh / canvasRect.height) * H);
+      amAmbientCanvas.classList.remove('hidden');
+      return true;
     }
-    if (!edgeSampleCtx) return false;
-    const S = 40;
-    edgeSampleCtx.drawImage(mediaEl, 0, 0, S, S);
-    const pixels = edgeSampleCtx.getImageData(0, 0, S, S).data;
-    const rawTop = avgStripRgb(pixels, S, 2, 0, S - 2, 3);
-    const rawBottom = avgStripRgb(pixels, S, 2, S - 3, S - 2, S);
-    const rawLeft = avgStripRgb(pixels, S, 0, 2, 3, S - 2);
-    const rawRight = avgStripRgb(pixels, S, S - 3, 2, S, S - 2);
-    if (!rawTop || !rawBottom || !rawLeft || !rawRight) return false;
-    const rawMid = [
-      (rawTop[0] + rawBottom[0] + rawLeft[0] + rawRight[0]) / 4,
-      (rawTop[1] + rawBottom[1] + rawLeft[1] + rawRight[1]) / 4,
-      (rawTop[2] + rawBottom[2] + rawLeft[2] + rawRight[2]) / 4
-    ];
-    const f = smooth ? 0.45 : 1;
-    const top = blendRgb(lastEdgeRgb?.top, rawTop, f);
-    const bottom = blendRgb(lastEdgeRgb?.bottom, rawBottom, f);
-    const left = blendRgb(lastEdgeRgb?.left, rawLeft, f);
-    const right = blendRgb(lastEdgeRgb?.right, rawRight, f);
-    const mid = blendRgb(lastEdgeRgb?.mid, rawMid, f);
-    lastEdgeRgb = { top, bottom, left, right, mid };
-    applyEdgeGradient(top, bottom, left, right, mid);
+
+    // Relleno base de respaldo por si hay esquinas en ambos ejes
+    ctx.drawImage(mediaEl, 0, 0, W, H);
+
+    const edgeW = Math.max(2, Math.round(mw * 0.025));
+    const edgeH = Math.max(2, Math.round(mh * 0.025));
+    const overlap = 4;
+
+    // Extender bordes izquierdo y derecho manteniendo CADA banda vertical (cielo arriba, horizonte medio, mar abajo)
+    if (dx > 0.5) {
+      ctx.drawImage(mediaEl, 0, 0, edgeW, mh, 0, dy - overlap, Math.ceil(dx) + overlap * 2, dh + overlap * 2);
+    }
+    if (dx + dw < W - 0.5) {
+      const rx = Math.max(0, Math.floor(dx + dw) - overlap);
+      ctx.drawImage(mediaEl, mw - edgeW, 0, edgeW, mh, rx, dy - overlap, W - rx, dh + overlap * 2);
+    }
+    // Extender bordes superior e inferior manteniendo CADA banda horizontal (nubes/colores exactos arriba y abajo)
+    if (dy > 0.5) {
+      ctx.drawImage(mediaEl, 0, 0, mw, edgeH, 0, 0, W, Math.ceil(dy) + overlap * 2);
+    }
+    if (dy + dh < H - 0.5) {
+      const by = Math.max(0, Math.floor(dy + dh) - overlap);
+      ctx.drawImage(mediaEl, 0, mh - edgeH, mw, edgeH, 0, by, W, H - by);
+    }
+    // Fundir esquinas sin cortes en ambos ejes usando la esquina real del video
+    if (dx > 0.5 && dy > 0.5) {
+      ctx.drawImage(mediaEl, 0, 0, edgeW, edgeH, 0, 0, Math.ceil(dx) + overlap, Math.ceil(dy) + overlap);
+    }
+    if (dx + dw < W - 0.5 && dy > 0.5) {
+      const rx = Math.max(0, Math.floor(dx + dw) - overlap);
+      ctx.drawImage(mediaEl, mw - edgeW, 0, edgeW, edgeH, rx, 0, W - rx, Math.ceil(dy) + overlap);
+    }
+    if (dx > 0.5 && dy + dh < H - 0.5) {
+      const by = Math.max(0, Math.floor(dy + dh) - overlap);
+      ctx.drawImage(mediaEl, 0, mh - edgeH, edgeW, edgeH, 0, by, Math.ceil(dx) + overlap, H - by);
+    }
+    if (dx + dw < W - 0.5 && dy + dh < H - 0.5) {
+      const rx = Math.max(0, Math.floor(dx + dw) - overlap);
+      const by = Math.max(0, Math.floor(dy + dh) - overlap);
+      ctx.drawImage(mediaEl, mw - edgeW, mh - edgeH, edgeW, edgeH, rx, by, W - rx, H - by);
+    }
+    // Dibujar el frame actual exacto debajo de la máscara del video principal para transición cero-salto
+    ctx.drawImage(mediaEl, dx, dy, dw, dh);
+    amAmbientCanvas.classList.remove('hidden');
     return true;
-  } catch (_) {
+  } catch (err) {
+    if (err && err.name === 'SecurityError') {
+      ambientCanvasTainted = true;
+      stopAmbientCanvasLoop();
+    }
     return false;
   }
 }
 
-function sampleEdgeColorsFromCoverUrl(url) {
-  if (!url || !/^https?:\/\//i.test(url)) return;
+function renderCoverPreFillOnAmbientCanvas(url) {
+  if (!url || !/^https?:\/\//i.test(url) || ambientCanvasTainted) return;
   const expectedTrack = appleMusicState.trackKey;
   const img = new Image();
   img.crossOrigin = 'anonymous';
   img.onload = () => {
     if (appleMusicState.trackKey !== expectedTrack) return;
-    if (!lastEdgeRgb) sampleEdgeColorsFromMedia(img, false);
+    if (ambientLoopActive && ambientLoopVideo && ambientLoopVideo.readyState >= 2) return;
+    if (drawAmbientFrameFromMedia(img)) ambientCoverRendered = true;
   };
   img.src = url;
 }
 
-function stopEdgeColorLoop() {
-  if (edgeSampleTimer) {
-    clearInterval(edgeSampleTimer);
-    edgeSampleTimer = null;
+function stopAmbientCanvasLoop() {
+  ambientLoopActive = false;
+  if (ambientRvfcId !== null && ambientLoopVideo && typeof ambientLoopVideo.cancelVideoFrameCallback === 'function') {
+    try { ambientLoopVideo.cancelVideoFrameCallback(ambientRvfcId); } catch (_) {}
+  }
+  ambientRvfcId = null;
+  if (ambientRafId !== null) {
+    cancelAnimationFrame(ambientRafId);
+    ambientRafId = null;
   }
 }
 
-function startEdgeColorLoop() {
-  stopEdgeColorLoop();
-  edgeSampleTimer = setInterval(() => {
-    if (!appleMusicState.isOpen || document.hidden || !state.isPlaying) return;
+function startAmbientCanvasLoop() {
+  if (!amHeroMotionVideo || !amAmbientCanvas || ambientCanvasTainted) return;
+  stopAmbientCanvasLoop();
+  ambientLoopActive = true;
+  ambientLoopVideo = amHeroMotionVideo;
+
+  const scheduleNext = () => {
+    if (!ambientLoopActive || !appleMusicState.isOpen || document.hidden) return;
     if (!appleMusicModal || !appleMusicModal.classList.contains('has-motion-fullscreen')) return;
-    if (amHeroMotionVideo && !amHeroMotionVideo.classList.contains('hidden')) {
-      sampleEdgeColorsFromMedia(amHeroMotionVideo, true);
+    if (typeof amHeroMotionVideo.requestVideoFrameCallback === 'function') {
+      ambientRvfcId = amHeroMotionVideo.requestVideoFrameCallback(onFrame);
+    } else {
+      ambientRafId = requestAnimationFrame(onFrame);
     }
-  }, 900);
+  };
+
+  const onFrame = () => {
+    ambientRvfcId = null;
+    ambientRafId = null;
+    if (!ambientLoopActive) return;
+    if (amHeroMotionVideo && !amHeroMotionVideo.classList.contains('hidden')) {
+      drawAmbientFrameFromMedia(amHeroMotionVideo);
+    }
+    if (amHeroMotionVideo && !amHeroMotionVideo.paused && appleMusicState.isOpen && !document.hidden) {
+      scheduleNext();
+    }
+  };
+
+  // Pintar inmediatamente el cuadro actual antes del próximo vsync
+  drawAmbientFrameFromMedia(amHeroMotionVideo);
+  if (!amHeroMotionVideo.paused && appleMusicState.isOpen && !document.hidden) {
+    scheduleNext();
+  }
 }
+
+if (amHeroMotionVideo) {
+  amHeroMotionVideo.addEventListener('seeked', () => {
+    if (appleMusicModal && appleMusicModal.classList.contains('has-motion-fullscreen')) {
+      drawAmbientFrameFromMedia(amHeroMotionVideo);
+    }
+  });
+}
+window.addEventListener('resize', () => {
+  if (appleMusicState.isOpen && appleMusicModal && appleMusicModal.classList.contains('has-motion-fullscreen') && amHeroMotionVideo) {
+    drawAmbientFrameFromMedia(amHeroMotionVideo);
+  }
+});
 
 function destroyMotionSlot(slotKey, videoEl) {
   if (motionHlsMap.has(slotKey)) {
@@ -629,12 +692,14 @@ function attachMotionStreamToVideo(videoEl, videoUrl, slotKey, autoPlay = true, 
 }
 
 function resetMotionArtworkUI() {
-  stopEdgeColorLoop();
-  lastEdgeRgb = null;
-  if (amBgStage) amBgStage.style.removeProperty('--am-edge-grad');
+  stopAmbientCanvasLoop();
+  ambientCoverRendered = false;
+  ambientCanvasTainted = false;
+  if (amAmbientCanvas) {
+    amAmbientCanvas.classList.add('hidden');
+  }
   if (appleMusicModal) {
     appleMusicModal.classList.remove('has-motion-fullscreen');
-    appleMusicModal.classList.remove('has-edge-color');
   }
   if (hlsMotion) {
     try { hlsMotion.destroy(); } catch (_) {}
@@ -649,9 +714,7 @@ function resetMotionArtworkUI() {
       amMotionVideo.classList.add('hidden');
     } catch (_) {}
   }
-  if (amAmbientMotionVideo) amAmbientMotionVideo._attachedMotionUrl = null;
   if (amHeroMotionVideo) amHeroMotionVideo._attachedMotionUrl = null;
-  destroyMotionSlot('amAmbient', amAmbientMotionVideo);
   destroyMotionSlot('amHero', amHeroMotionVideo);
   if (amCoverImg) {
     amCoverImg.style.opacity = '1';
@@ -667,13 +730,9 @@ function applyMotionStreamsForViewport(motionData, expectedReqId = null) {
   const chosenUrl = portrait
     ? (motionData.tallVideoUrl || motionData.videoUrl)
     : (motionData.squareVideoUrl || motionData.videoUrl);
-  // Si ya tenemos colores muestreados, re-orientar inmediatamente el gradiente al rotar/redimensionar
-  if (lastEdgeRgb) {
-    applyEdgeGradient(lastEdgeRgb.top, lastEdgeRgb.bottom, lastEdgeRgb.left, lastEdgeRgb.right, lastEdgeRgb.mid);
-  } else if (amCoverImg && amCoverImg.src) {
-    sampleEdgeColorsFromCoverUrl(amCoverImg.src);
+  if (!ambientCoverRendered && amCoverImg && amCoverImg.src) {
+    renderCoverPreFillOnAmbientCanvas(amCoverImg.src);
   }
-  // En modo pantalla completa .am-cover-stage permanece visible con portada HD hasta que el PRIMER frame de video esté decodificado
   if (hlsMotion) {
     try { hlsMotion.destroy(); } catch (_) {}
     hlsMotion = null;
@@ -688,26 +747,12 @@ function applyMotionStreamsForViewport(motionData, expectedReqId = null) {
   }
   const revealFullscreen = () => {
     if (expectedReqId !== null && expectedReqId !== motionRequestId) return;
-    if (amHeroMotionVideo) sampleEdgeColorsFromMedia(amHeroMotionVideo, false);
     if (appleMusicModal) appleMusicModal.classList.add('has-motion-fullscreen');
     if (amCoverImg) amCoverImg.style.opacity = '0';
-    startEdgeColorLoop();
-    setTimeout(() => {
-      if (expectedReqId !== null && expectedReqId !== motionRequestId) return;
-      if (amHeroMotionVideo && !amHeroMotionVideo.classList.contains('hidden')) {
-        sampleEdgeColorsFromMedia(amHeroMotionVideo, false);
-      }
-    }, 220);
-    // Cargar fondo difuminado de baja resolución recién cuando el video principal ya está decodificado (arranque 2x más rápido!)
-    if (amAmbientMotionVideo) {
-      attachMotionStreamToVideo(amAmbientMotionVideo, chosenUrl, 'amAmbient', state.isPlaying, { lowRes: true });
-    }
+    startAmbientCanvasLoop();
   };
   if (amHeroMotionVideo) {
     attachMotionStreamToVideo(amHeroMotionVideo, chosenUrl, 'amHero', state.isPlaying, { lowRes: false, onFrameReady: revealFullscreen });
-  } else if (amAmbientMotionVideo) {
-    attachMotionStreamToVideo(amAmbientMotionVideo, chosenUrl, 'amAmbient', state.isPlaying, { lowRes: true });
-    if (appleMusicModal) appleMusicModal.classList.add('has-motion-fullscreen');
   }
 }
 
@@ -839,11 +884,93 @@ function fetchDeezerJsonp(endpoint) {
 // MOTOR YOUTUBE IFRAME (AUDIO COMPLETO EN SEGUNDO PLANO)
 // ========================================================
 let ytPlayer = null;
+let ytFadePlayer = null;
 let ytReady = false;
+let ytFadeReady = false;
 let ytInitializing = false;
+let ytFadeInitializing = false;
+let ytFadeIsPlaying = false;
 let ytProgressInterval = null;
 let ytPendingVideoId = null;
+let pendingFadeInMs = 0;
+let fadeInInterval = null;
 const videoIdMemoryCache = new Map();
+
+function initYtFadePlayer() {
+  if (IS_MOBILE_WEBKIT || ytFadePlayer || ytFadeInitializing) return;
+  const slotB = document.getElementById('ytPlayerSlotB');
+  if (!slotB || !window.YT || typeof window.YT.Player !== 'function') return;
+  ytFadeInitializing = true;
+  try {
+    const p = new YT.Player('ytPlayerSlotB', {
+      height: '200',
+      width: '300',
+      playerVars: {
+        autoplay: 0,
+        controls: 0,
+        disablekb: 1,
+        fs: 0,
+        modestbranding: 1,
+        rel: 0,
+        playsinline: 1,
+        enablejsapi: 1
+      },
+      events: {
+        onReady: () => {
+          ytFadeReady = true;
+          ytFadeInitializing = false;
+        },
+        onStateChange: (ev) => onYtStateChange(ev, p),
+        onError: (ev) => {
+          if (p === ytPlayer) handleYtPlayerError(ev);
+        }
+      }
+    });
+    ytFadePlayer = p;
+  } catch (_) {
+    ytFadeInitializing = false;
+  }
+}
+
+async function handleYtPlayerError(err) {
+  console.warn('[YouTube Error Code]', err.data);
+  if (!state.currentTrack || (state.playbackSource !== 'full' && state.playbackSource !== 'full_yt')) {
+    return;
+  }
+  if (state.currentTrack && Array.isArray(state.currentTrack.alternativeVideoIds) && state.currentTrack.alternativeVideoIds.length > 0) {
+    const nextVideoId = state.currentTrack.alternativeVideoIds.shift();
+    state.currentTrack.videoId = nextVideoId;
+    try {
+      if (ytPlayer && typeof ytPlayer.loadVideoById === 'function') {
+        if (typeof ytPlayer.unMute === 'function') ytPlayer.unMute();
+        if (typeof ytPlayer.setVolume === 'function') ytPlayer.setVolume(100);
+        ytPlayer.loadVideoById(nextVideoId);
+        ytPlayer.playVideo();
+        return;
+      }
+    } catch (_) {}
+  }
+  if (state.currentTrack && !state.currentTrack._triedReResolve) {
+    state.currentTrack._triedReResolve = true;
+    const trk = state.currentTrack;
+    try {
+      const r = await fetch(`/api/fullaudio?q=${encodeURIComponent((trk.artist || '') + ' ' + (trk.title || ''))}&artist=${encodeURIComponent(trk.artist || '')}&title=${encodeURIComponent(trk.title || '')}&duration=${encodeURIComponent(trk.duration || 0)}`);
+      const d = await r.json();
+      if (d && d.videoId && d.videoId !== trk.videoId) {
+        trk.videoId = d.videoId;
+        trk.alternativeVideoIds = Array.isArray(d.alternatives) ? d.alternatives : [];
+        if (ytPlayer && typeof ytPlayer.loadVideoById === 'function') {
+          if (typeof ytPlayer.unMute === 'function') ytPlayer.unMute();
+          if (typeof ytPlayer.setVolume === 'function') ytPlayer.setVolume(100);
+          ytPlayer.loadVideoById(d.videoId);
+          ytPlayer.playVideo();
+          return;
+        }
+      }
+    } catch (_) {}
+  }
+  showToast('⚠️ No se encontró stream sin restricción para esta pista.');
+}
 
 function initYtPlayer() {
   if (ytPlayer || ytInitializing) return;
@@ -853,7 +980,7 @@ function initYtPlayer() {
 
   ytInitializing = true;
   try {
-    ytPlayer = new YT.Player('ytPlayerSlot', {
+    const p = new YT.Player('ytPlayerSlot', {
       height: '200',
       width: '300',
       playerVars: {
@@ -871,6 +998,7 @@ function initYtPlayer() {
           ytReady = true;
           ytInitializing = false;
           console.log('[YouTube Player] Motor de Audio Oficial Activo');
+          initYtFadePlayer();
           if (ytPendingVideoId) {
             const pending = ytPendingVideoId;
             ytPendingVideoId = null;
@@ -891,54 +1019,13 @@ function initYtPlayer() {
             }
           }
         },
-        onStateChange: onYtStateChange,
-        onError: async (err) => {
-          console.warn('[YouTube Error Code]', err.data);
-          // Ignorar errores silenciosos cuando el reproductor solo precarga en el arranque o no hay pista activa en YouTube
-          if (!state.currentTrack || (state.playbackSource !== 'full' && state.playbackSource !== 'full_yt')) {
-            return;
-          }
-          // Si el video tiene restricción de incrustación (código 101/150) o error, probar video alternativo
-          if (state.currentTrack && Array.isArray(state.currentTrack.alternativeVideoIds) && state.currentTrack.alternativeVideoIds.length > 0) {
-            const nextVideoId = state.currentTrack.alternativeVideoIds.shift();
-            console.log('[YouTube Fallback] Probando stream alternativo:', nextVideoId);
-            state.currentTrack.videoId = nextVideoId;
-            try {
-              if (ytPlayer && typeof ytPlayer.loadVideoById === 'function') {
-                if (typeof ytPlayer.unMute === 'function') ytPlayer.unMute();
-                if (typeof ytPlayer.setVolume === 'function') ytPlayer.setVolume(100);
-                ytPlayer.loadVideoById(nextVideoId);
-                ytPlayer.playVideo();
-                return;
-              }
-            } catch (fbErr) {
-              console.warn('Error cambiando a stream alternativo:', fbErr);
-            }
-          }
-          // Rescate automático en el backend buscando otra fuente nítida sin Error 150
-          if (state.currentTrack && !state.currentTrack._triedReResolve) {
-            state.currentTrack._triedReResolve = true;
-            const trk = state.currentTrack;
-            try {
-              const r = await fetch(`/api/fullaudio?q=${encodeURIComponent((trk.artist || '') + ' ' + (trk.title || ''))}&artist=${encodeURIComponent(trk.artist || '')}&title=${encodeURIComponent(trk.title || '')}&duration=${encodeURIComponent(trk.duration || 0)}`);
-              const d = await r.json();
-              if (d && d.videoId && d.videoId !== trk.videoId) {
-                trk.videoId = d.videoId;
-                trk.alternativeVideoIds = Array.isArray(d.alternatives) ? d.alternatives : [];
-                if (ytPlayer && typeof ytPlayer.loadVideoById === 'function') {
-                  if (typeof ytPlayer.unMute === 'function') ytPlayer.unMute();
-                  if (typeof ytPlayer.setVolume === 'function') ytPlayer.setVolume(100);
-                  ytPlayer.loadVideoById(d.videoId);
-                  ytPlayer.playVideo();
-                  return;
-                }
-              }
-            } catch (_) {}
-          }
-          showToast('⚠️ No se encontró stream sin restricción para esta pista.');
+        onStateChange: (ev) => onYtStateChange(ev, p),
+        onError: (ev) => {
+          if (p === ytPlayer) handleYtPlayerError(ev);
         }
       }
     });
+    ytPlayer = p;
   } catch (err) {
     ytInitializing = false;
     console.warn('[initYtPlayer error]', err);
@@ -957,34 +1044,50 @@ function ensureYtPlayerReady() {
 window.onYouTubeIframeAPIReady = initYtPlayer;
 ensureYtPlayerReady();
 
-function onYtStateChange(event) {
+function onYtStateChange(event, playerRef) {
+  if (playerRef && playerRef === ytFadePlayer) {
+    ytFadeIsPlaying = (event.data === 1);
+    return;
+  }
+  if (playerRef && playerRef !== ytPlayer) return;
   if (state.playbackSource !== 'full' && state.playbackSource !== 'full_yt') return;
 
   if (event.data === 1) { // PLAYING
-    // YouTube ya está sonando en alta calidad: silenciar suavemente el audio nativo
-    if (state.audio && !state.audio.paused) {
+    if (state.audio && !state.audio.paused && !state.isCrossfading) {
       try {
         state.audio.pause();
         state.audio.currentTime = 0;
       } catch (_) {}
+    }
+    if (pendingFadeInMs > 0 && ytPlayer && typeof ytPlayer.setVolume === 'function') {
+      const ms = pendingFadeInMs;
+      pendingFadeInMs = 0;
+      runVolumeFadeInYt(ytPlayer, ms);
     }
     setPlayingState(true);
     startYtProgress();
     if (state.currentTrack) updateMediaSession(state.currentTrack);
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
   } else if (event.data === 2) { // PAUSED
-    setPlayingState(false);
-    stopYtProgress();
-    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+    if (!state.isCrossfading) {
+      setPlayingState(false);
+      stopYtProgress();
+      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+    }
   } else if (event.data === 0) { // ENDED
+    if (state.isCrossfading) {
+      if (state.nextQueuedMode === 'native' || state.nextQueuedMode === 'yt_dual') {
+        completeCrossfade();
+      }
+      return;
+    }
     setPlayingState(false);
     stopYtProgress();
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none';
     currentTimeLabel.innerText = '00:00';
     progressFill.style.width = '0%';
     progressThumb.style.left = '0%';
-    // Avanzar automáticamente a la siguiente canción (playlist, cola o álbum)
-    setTimeout(() => playNextTrack(), 400);
+    setTimeout(() => playNextTrack(), 300);
   }
 }
 
@@ -1451,23 +1554,14 @@ function setupEventListeners() {
     const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
 
     if ((state.playbackSource === 'full' || state.playbackSource === 'full_yt') && ytPlayer && typeof ytPlayer.getDuration === 'function') {
+      cancelCrossfade();
       const dur = ytPlayer.getDuration();
       if (dur > 0) {
         ytPlayer.seekTo(pos * dur, true);
         updateMediaSessionPosition(pos * dur, dur);
       }
     } else if (state.audio.duration) {
-      // Cancelar crossfade en progreso si el usuario salta manualmente en la barra
-      if (state.isCrossfading && crossfadeInterval) {
-        clearInterval(crossfadeInterval);
-        crossfadeInterval = null;
-        state.isCrossfading = false;
-        if (state.fadeAudio) {
-          state.fadeAudio.pause();
-          state.fadeAudio.currentTime = 0;
-        }
-        if (state.activeAudio) state.activeAudio.volume = 1;
-      }
+      cancelCrossfade();
       state.audio.currentTime = pos * state.audio.duration;
       updateMediaSessionPosition(state.audio.currentTime, state.audio.duration);
     }
@@ -1853,12 +1947,14 @@ function setupEventListeners() {
       const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
 
       if ((state.playbackSource === 'full' || state.playbackSource === 'full_yt') && ytPlayer && typeof ytPlayer.getDuration === 'function') {
+        cancelCrossfade();
         const dur = ytPlayer.getDuration();
         if (dur > 0) {
           ytPlayer.seekTo(pos * dur, true);
           updateMediaSessionPosition(pos * dur, dur);
         }
       } else if (state.audio && state.audio.duration) {
+        cancelCrossfade();
         state.audio.currentTime = pos * state.audio.duration;
         updateMediaSessionPosition(state.audio.currentTime, state.audio.duration);
       }
@@ -3458,7 +3554,8 @@ function startNativeStreamPlayback(scAudio, trackObj, requestId, options = {}) {
 
   ensurePlaybackAudioSession();
   const audioEl = state.activeAudio;
-  audioEl.volume = 1;
+  const fadeInMs = Number(options.fadeInMs || 0);
+  audioEl.volume = fadeInMs > 0 ? 0 : 1;
   audioEl.loop = false;
   audioEl.playbackRate = state.currentSpeed || 1;
 
@@ -3506,11 +3603,12 @@ function startNativeStreamPlayback(scAudio, trackObj, requestId, options = {}) {
     scAudio,
     () => {
       if (requestId !== currentPlayRequestId || fallbackTriggered) return;
-      audioEl.volume = 1;
+      audioEl.volume = fadeInMs > 0 ? 0 : 1;
       audioEl.playbackRate = state.currentSpeed || 1;
       audioEl.play().then(() => {
         if (stallTimer) clearTimeout(stallTimer);
         if (requestId !== currentPlayRequestId || fallbackTriggered) return;
+        if (fadeInMs > 0) runVolumeFadeInAudio(audioEl, fadeInMs);
         setPlayingState(true);
         updateMediaSession(trackObj);
         setTimeout(() => {
@@ -3530,7 +3628,7 @@ function startNativeStreamPlayback(scAudio, trackObj, requestId, options = {}) {
   return true;
 }
 
-function startYtFallbackForTrack(trackObj, requestId) {
+function startYtFallbackForTrack(trackObj, requestId, options = {}) {
   if (requestId !== currentPlayRequestId || !trackObj || !trackObj.videoId) return;
   ensurePlaybackAudioSession();
   destroyAudioHls(state.activeAudio);
@@ -3543,10 +3641,12 @@ function startYtFallbackForTrack(trackObj, requestId) {
     playerModeBadge.className = 'spec-pill gold';
   }
   initYtPlayer();
+  const fadeInMs = Number(options.fadeInMs || 0);
   if (ytPlayer && typeof ytPlayer.loadVideoById === 'function') {
     try {
+      pendingFadeInMs = fadeInMs;
       if (typeof ytPlayer.unMute === 'function') ytPlayer.unMute();
-      if (typeof ytPlayer.setVolume === 'function') ytPlayer.setVolume(100);
+      if (typeof ytPlayer.setVolume === 'function') ytPlayer.setVolume(fadeInMs > 0 ? 0 : 100);
       ytPlayer.loadVideoById(trackObj.videoId);
       ytPlayer.playVideo();
       if (typeof ytPlayer.setPlaybackRate === 'function') ytPlayer.setPlaybackRate(state.currentSpeed);
@@ -3560,26 +3660,16 @@ function startYtFallbackForTrack(trackObj, requestId) {
     }
   }
   ytPendingVideoId = trackObj.videoId;
+  pendingFadeInMs = fadeInMs;
   setPlayingState(true);
 }
 
 // REPRODUCIR CANCIÓN 100% COMPLETA (RESPUESTA INSTANTÁNEA + METADATOS LIMPIOS HD)
-async function playFullSong(artist, title, cover = null, album = null, duration = 0, preview = null, videoId = null) {
+async function playFullSong(artist, title, cover = null, album = null, duration = 0, preview = null, videoId = null, playOptions = {}) {
   const thisRequestId = ++currentPlayRequestId;
   ensurePlaybackAudioSession();
-
-  // Cancelar cualquier crossfade en curso y limpiar motores anteriores
-  if (crossfadeInterval) {
-    clearInterval(crossfadeInterval);
-    crossfadeInterval = null;
-  }
-  state.isCrossfading = false;
-  state.isPreloadingNext = false;
-  state.nextQueuedTrack = null;
-  destroyAudioHls(state.fadeAudio);
-  if (state.fadeAudio) {
-    try { state.fadeAudio.pause(); state.fadeAudio.removeAttribute('src'); } catch (_) {}
-  }
+  cancelCrossfade();
+  const fadeInMs = Number(playOptions?.fadeInMs || 0);
 
   // Conservar sesión de audio hardware en iOS/móvil al pasar a la siguiente pista nativa con pantalla apagada
   const willKeepIosNativeSession = IS_MOBILE_WEBKIT && state.playbackSource === 'full_stream';
@@ -3708,7 +3798,7 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
   if (resolvedScAudio) {
     trackObj.alternativeVideoIds = cachedAlts;
     trackObj.scAudio = resolvedScAudio;
-    startNativeStreamPlayback(resolvedScAudio, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession });
+    startNativeStreamPlayback(resolvedScAudio, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession, fadeInMs });
     return;
   }
 
@@ -3718,22 +3808,22 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
   if (trackObj.videoId) {
     trackObj.alternativeVideoIds = cachedAlts;
     if (!scWasChecked) {
-      const scRes = await fetchScStreamFast(fullArtist, title, trackObj.duration, 2200);
+      const scRes = await fetchScStreamFast(fullArtist, title, trackObj.duration, 3200);
       if (thisRequestId !== currentPlayRequestId) return;
       if (scRes.ok) {
         const curMem = videoIdMemoryCache.get(memKey) || { videoId: trackObj.videoId, alternatives: cachedAlts };
         videoIdMemoryCache.set(memKey, { ...curMem, scAudio: scRes.scAudio || null, scTs: scRes.scAudio ? Date.now() : 0, scChecked: true });
         if (scRes.scAudio) {
           trackObj.scAudio = scRes.scAudio;
-          startNativeStreamPlayback(scRes.scAudio, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession });
+          startNativeStreamPlayback(scRes.scAudio, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession, fadeInMs });
           return;
         }
       }
     }
     if (!serverStreamLiveDisabled) {
-      startNativeStreamPlayback({ progUrl: `/api/stream-live?v=${trackObj.videoId}`, duration: trackObj.duration || 0 }, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession });
+      startNativeStreamPlayback({ progUrl: `/api/stream-live?v=${trackObj.videoId}`, duration: trackObj.duration || 0 }, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession, fadeInMs });
     } else {
-      startYtFallbackForTrack(trackObj, thisRequestId);
+      startYtFallbackForTrack(trackObj, thisRequestId, { fadeInMs });
     }
     return;
   }
@@ -3813,16 +3903,16 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
       }
 
       if (data.scAudio) {
-        startNativeStreamPlayback(data.scAudio, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession });
+        startNativeStreamPlayback(data.scAudio, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession, fadeInMs });
         return;
       }
 
       // Si stream-live nativo está disponible intentar HTML5 MP4; si Render está bloqueado por YT, pasar directo a YouTube oficial sin demora
       if (data.videoId) {
         if (!serverStreamLiveDisabled && data.streamLiveAvailable !== false) {
-          startNativeStreamPlayback({ progUrl: `/api/stream-live?v=${data.videoId}`, duration: trackObj.duration || 0 }, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession });
+          startNativeStreamPlayback({ progUrl: `/api/stream-live?v=${data.videoId}`, duration: trackObj.duration || 0 }, trackObj, thisRequestId, { keepAudioSession: willKeepIosNativeSession, fadeInMs });
         } else {
-          startYtFallbackForTrack(trackObj, thisRequestId);
+          startYtFallbackForTrack(trackObj, thisRequestId, { fadeInMs });
         }
         return;
       }
@@ -4521,8 +4611,11 @@ function setupAudioElementListeners(audioEl) {
   });
 }
 
-// Mantener metadatos y posición sincronizados en segundo plano / pantalla apagada
+// Mantener metadatos, posición y lienzo de bordes sincronizados al volver a la pestaña
 document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && appleMusicState.isOpen && appleMusicModal && appleMusicModal.classList.contains('has-motion-fullscreen') && state.isPlaying) {
+    startAmbientCanvasLoop();
+  }
   if (state.currentTrack && state.isPlaying) {
     updateMediaSession(state.currentTrack);
     if (state.playbackSource === 'full_stream' && state.activeAudio && Number.isFinite(state.activeAudio.duration) && state.activeAudio.duration > 30) {
@@ -4531,120 +4624,371 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+function runVolumeFadeInAudio(audioEl, ms = 3000) {
+  if (!audioEl) return;
+  if (fadeInInterval) { clearInterval(fadeInInterval); fadeInInterval = null; }
+  const steps = Math.max(10, Math.round(ms / 80));
+  let i = 0;
+  audioEl.volume = 0;
+  fadeInInterval = setInterval(() => {
+    i++;
+    if (audioEl !== state.activeAudio || state.isCrossfading) {
+      clearInterval(fadeInInterval);
+      fadeInInterval = null;
+      return;
+    }
+    audioEl.volume = Math.min(1, i / steps);
+    if (i >= steps) {
+      audioEl.volume = 1;
+      clearInterval(fadeInInterval);
+      fadeInInterval = null;
+    }
+  }, 80);
+}
+
+function runVolumeFadeInYt(player, ms = 3000) {
+  if (!player || typeof player.setVolume !== 'function') return;
+  if (fadeInInterval) { clearInterval(fadeInInterval); fadeInInterval = null; }
+  const steps = Math.max(10, Math.round(ms / 80));
+  let i = 0;
+  try { player.setVolume(0); } catch (_) {}
+  fadeInInterval = setInterval(() => {
+    i++;
+    if (player !== ytPlayer || state.isCrossfading) {
+      clearInterval(fadeInInterval);
+      fadeInInterval = null;
+      return;
+    }
+    try { player.setVolume(Math.min(100, Math.round((i / steps) * 100))); } catch (_) {}
+    if (i >= steps) {
+      try { player.setVolume(100); } catch (_) {}
+      clearInterval(fadeInInterval);
+      fadeInInterval = null;
+    }
+  }, 80);
+}
+
+function cancelCrossfade() {
+  if (crossfadeInterval) {
+    clearInterval(crossfadeInterval);
+    crossfadeInterval = null;
+  }
+  if (fadeInInterval) {
+    clearInterval(fadeInInterval);
+    fadeInInterval = null;
+  }
+  pendingFadeInMs = 0;
+  state.isCrossfading = false;
+  state.isPreloadingNext = false;
+  state.nextQueuedTrack = null;
+  state.nextQueuedMode = null;
+  state.upcomingShuffleTrack = null;
+  ytFadeIsPlaying = false;
+  if (state.activeAudio) {
+    try { state.activeAudio.volume = 1; } catch (_) {}
+  }
+  destroyAudioHls(state.fadeAudio);
+  if (state.fadeAudio) {
+    try {
+      state.fadeAudio.pause();
+      state.fadeAudio.removeAttribute('src');
+      state.fadeAudio.volume = 1;
+    } catch (_) {}
+  }
+  if (ytPlayer && typeof ytPlayer.setVolume === 'function') {
+    try { ytPlayer.setVolume(100); } catch (_) {}
+  }
+  if (ytFadePlayer && typeof ytFadePlayer.pauseVideo === 'function') {
+    try {
+      ytFadePlayer.pauseVideo();
+      ytFadePlayer.setVolume(100);
+    } catch (_) {}
+  }
+}
+
 function getUpcomingTrack() {
   if (state.queue && state.queue.length > 0) {
     return state.queue[0];
   }
-  if (state.currentMode === 'playlist' && state.userPlaylist && state.userPlaylist.length > 0) {
-    const curIdx = state.activeCoverflowIndex;
-    const nextIdx = (curIdx + 1) % state.userPlaylist.length;
-    return state.userPlaylist[nextIdx];
+  const curTitle = state.currentTrack ? (state.currentTrack.title || '').trim().toLowerCase() : '';
+  const isFromPlaylist = state.currentMode === 'playlist' || (state.userPlaylist && state.userPlaylist.length > 0 && state.userPlaylist.some(t => t.title && t.title.trim().toLowerCase() === curTitle));
+  if ((isFromPlaylist || state.isShuffle) && state.userPlaylist && state.userPlaylist.length > 0) {
+    if (state.isShuffle) {
+      if (state.upcomingShuffleTrack) return state.upcomingShuffleTrack;
+      const played = Array.isArray(state.playedShuffleIds) ? state.playedShuffleIds : [];
+      const unplayed = state.userPlaylist.filter(t => !played.includes(t.id || t.title));
+      const pool = unplayed.length > 0 ? unplayed : state.userPlaylist;
+      state.upcomingShuffleTrack = pool[Math.floor(Math.random() * pool.length)];
+      return state.upcomingShuffleTrack;
+    }
+    let curIdx = state.userPlaylist.findIndex(t =>
+      (t.id && state.currentTrack && t.id === state.currentTrack.id) ||
+      (t.title && curTitle && t.title.trim().toLowerCase() === curTitle)
+    );
+    if (curIdx === -1) curIdx = state.activeCoverflowIndex || 0;
+    return state.userPlaylist[(curIdx + 1) % state.userPlaylist.length];
   }
-  if (state.currentAlbum && Array.isArray(state.currentAlbum.tracks)) {
-    const curTitle = state.currentTrack ? state.currentTrack.title.trim().toLowerCase() : '';
+  if (state.currentAlbum && Array.isArray(state.currentAlbum.tracks) && state.currentAlbum.tracks.length > 0) {
     const curIdx = state.currentAlbum.tracks.findIndex(t => t.title && t.title.trim().toLowerCase() === curTitle);
     if (curIdx !== -1 && curIdx + 1 < state.currentAlbum.tracks.length) {
-      return state.currentAlbum.tracks[curIdx + 1];
+      const nt = state.currentAlbum.tracks[curIdx + 1];
+      return { ...nt, artist: nt.artist || state.currentAlbum.artist, cover: state.currentAlbum.coverXl || nt.cover, album: state.currentAlbum.title };
+    }
+  }
+  if (state.rankingTracks && state.rankingTracks.length > 0) {
+    const curIdx = state.rankingTracks.findIndex(t => t.title && t.title.trim().toLowerCase() === curTitle);
+    if (curIdx !== -1 && curIdx + 1 < state.rankingTracks.length) {
+      return state.rankingTracks[curIdx + 1];
+    }
+  }
+  if (state.results && state.results.length > 0 && state.currentMode === 'tracks') {
+    const curIdx = state.results.findIndex(t => t.title && t.title.trim().toLowerCase() === curTitle);
+    if (curIdx !== -1 && curIdx + 1 < state.results.length) {
+      const nt = state.results[curIdx + 1];
+      return { ...nt, artist: nt.artist ? (nt.artist.name || nt.artist) : 'Artista', cover: nt.coverXl || nt.cover, album: nt.albumTitle || nt.album };
     }
   }
   return null;
 }
 
-async function resolveTrackStreamUrl(track) {
+async function resolveTrackStreamDescriptor(track) {
   if (!track) return null;
   const memKey = `${normalizeStr(track.artist || '')}:::${normalizeStr(track.title || '')}`;
   const cached = videoIdMemoryCache.get(memKey);
   if (track.scAudio && (track.scAudio.hlsUrl || track.scAudio.progUrl)) {
-    return track.scAudio;
+    return { kind: 'native', stream: track.scAudio };
   }
-  if (cached && cached.scAudio && (cached.scAudio.hlsUrl || cached.scAudio.progUrl)) {
-    return cached.scAudio;
+  if (cached && cached.scAudio && (cached.scAudio.hlsUrl || cached.scAudio.progUrl) && (!cached.scTs || Date.now() - cached.scTs < SC_CACHE_TTL_MS)) {
+    return { kind: 'native', stream: cached.scAudio };
   }
-  if (!cached || !cached.scChecked) {
-    const scRes = await fetchScStreamFast(track.artist, track.title, track.duration || 0, 2600);
-    if (scRes.ok) {
-      const cur = videoIdMemoryCache.get(memKey) || { videoId: track.videoId || track.video_id || null, alternatives: [] };
-      videoIdMemoryCache.set(memKey, { ...cur, scAudio: scRes.scAudio || null, scChecked: true });
-      if (scRes.scAudio) {
-        track.scAudio = scRes.scAudio;
-        return scRes.scAudio;
+  const existingVid = track.videoId || track.video_id || cached?.videoId || null;
+  if (!cached || !cached.scChecked || !existingVid) {
+    try {
+      const durParam = track.duration || 0;
+      const res = await fetch(`/api/fullaudio?q=${encodeURIComponent((track.artist || '') + ' ' + (track.title || ''))}&artist=${encodeURIComponent(track.artist || '')}&title=${encodeURIComponent(track.title || '')}&duration=${encodeURIComponent(durParam)}`);
+      const data = await res.json();
+      if (data && data.streamLiveAvailable === false) serverStreamLiveDisabled = true;
+      if (data && data.videoId) {
+        track.videoId = data.videoId;
+        track.alternativeVideoIds = Array.isArray(data.alternatives) ? data.alternatives : [];
       }
-    }
+      if (data && data.scAudio) {
+        track.scAudio = data.scAudio;
+        videoIdMemoryCache.set(memKey, { ...(cached || {}), videoId: track.videoId || null, scAudio: data.scAudio, scTs: Date.now(), scChecked: true });
+        return { kind: 'native', stream: data.scAudio };
+      }
+      videoIdMemoryCache.set(memKey, { ...(cached || {}), videoId: track.videoId || null, scAudio: null, scChecked: true });
+    } catch (_) {}
   }
-  if (track.videoId || track.video_id) {
-    return `/api/stream-live?v=${track.videoId || track.video_id}`;
+  const finalVid = track.videoId || track.video_id || videoIdMemoryCache.get(memKey)?.videoId || null;
+  if (finalVid) {
+    if (!serverStreamLiveDisabled) {
+      return { kind: 'native', stream: `/api/stream-live?v=${finalVid}` };
+    }
+    return { kind: 'yt', videoId: finalVid };
   }
-  try {
-    const durParam = track.duration || 0;
-    const res = await fetch(`/api/fullaudio?q=${encodeURIComponent((track.artist || '') + ' ' + (track.title || ''))}&artist=${encodeURIComponent(track.artist || '')}&title=${encodeURIComponent(track.title || '')}&duration=${encodeURIComponent(durParam)}`);
-    const data = await res.json();
-    if (data && data.scAudio) {
-      track.scAudio = data.scAudio;
-      return data.scAudio;
-    }
-    if (data && data.videoId) {
-      track.videoId = data.videoId;
-      if (data.resolvedArtist) track._resolvedArtist = data.resolvedArtist;
-      return `/api/stream-live?v=${data.videoId}`;
-    }
-  } catch (_) {}
   return null;
 }
 
 function checkAndTriggerCrossfade() {
-  // En iOS / móvil o con pantalla apagada jamás cambiar de instancia <audio> (audioA -> audioB) o iOS corta el audio en segundo plano
-  if (!state.crossfadeEnabled || IS_MOBILE_WEBKIT || document.hidden) return;
+  // Permitir crossfade en PC y en móvil con pantalla encendida; solo proteger segundo plano iOS para evitar corte de sesión
+  if (!state.crossfadeEnabled || (IS_MOBILE_WEBKIT && document.hidden)) return;
+  if (state.isCrossfading) return;
 
   let dur = 0;
   let cur = 0;
-
   if ((state.playbackSource === 'full' || state.playbackSource === 'full_yt') && ytPlayer && typeof ytPlayer.getDuration === 'function') {
     dur = ytPlayer.getDuration() || 0;
     cur = ytPlayer.getCurrentTime() || 0;
-  } else if (state.activeAudio && state.activeAudio.duration) {
+  } else if (state.activeAudio && Number.isFinite(state.activeAudio.duration)) {
     dur = state.activeAudio.duration;
-    cur = state.activeAudio.currentTime;
+    cur = state.activeAudio.currentTime || 0;
   }
-
-  if (!dur || dur <= 16) return; // Temas muy cortos se reproducen directo
+  if (!dur || dur <= 16) return;
   const remaining = dur - cur;
 
-  // 1. Pre-carga en el segundo reproductor a los 15 segundos restantes (HLS Hi-Fi o Stream Completo, NUNCA preview 30s)
-  if (remaining <= 15 && !state.isPreloadingNext && !state.nextQueuedTrack) {
+  // 1. Pre-cargar siguiente canción cuando falten <= 16s
+  if (remaining <= 16 && remaining > 1 && !state.isPreloadingNext && !state.nextQueuedTrack) {
     const upcoming = getUpcomingTrack();
     if (upcoming) {
       state.isPreloadingNext = true;
-      resolveTrackStreamUrl(upcoming).then(streamInfo => {
-        if (!streamInfo || !state.fadeAudio) {
+      resolveTrackStreamDescriptor(upcoming).then(desc => {
+        if (!state.isPreloadingNext) return;
+        if (!desc) {
           state.isPreloadingNext = false;
           return;
         }
-        state.fadeAudio.volume = 0;
-        state.fadeAudio.playbackRate = state.currentSpeed;
-        attachAudioStream(
-          state.fadeAudio,
-          streamInfo,
-          () => {
-            state.nextQueuedTrack = upcoming;
-            console.log('[Dual Audio Engine] Stream completo listo para crossfade 10s:', upcoming.title);
-          },
-          () => {
-            destroyAudioHls(state.fadeAudio);
-            state.fadeAudio.removeAttribute('src');
-            state.nextQueuedTrack = null;
-            state.isPreloadingNext = false;
+        if (desc.kind === 'native' && state.fadeAudio) {
+          state.fadeAudio.volume = 0;
+          state.fadeAudio.playbackRate = state.currentSpeed || 1;
+          attachAudioStream(
+            state.fadeAudio,
+            desc.stream,
+            () => {
+              state.nextQueuedTrack = upcoming;
+              state.nextQueuedMode = 'native';
+              console.log('[Crossfade 10s] Native listo:', upcoming.title);
+            },
+            () => {
+              destroyAudioHls(state.fadeAudio);
+              state.fadeAudio.removeAttribute('src');
+              // Si falló el proxy /api/stream-live, usar transición suave fade-out -> fade-in con YouTube
+              if (typeof desc.stream === 'string' && desc.stream.startsWith('/api/stream-live')) {
+                serverStreamLiveDisabled = true;
+              }
+              if (upcoming.videoId || upcoming.video_id) {
+                state.nextQueuedTrack = upcoming;
+                state.nextQueuedMode = 'yt_fade';
+              } else {
+                state.nextQueuedTrack = null;
+                state.nextQueuedMode = null;
+              }
+              state.isPreloadingNext = false;
+            }
+          );
+          return;
+        }
+        if (desc.kind === 'yt' && desc.videoId) {
+          upcoming.videoId = desc.videoId;
+          if (!IS_MOBILE_WEBKIT) {
+            initYtFadePlayer();
+            if (ytFadePlayer && ytFadeReady && typeof ytFadePlayer.cueVideoById === 'function') {
+              try {
+                ytFadePlayer.mute();
+                ytFadePlayer.setVolume(0);
+                ytFadePlayer.cueVideoById(desc.videoId);
+                state.nextQueuedTrack = upcoming;
+                state.nextQueuedMode = 'yt_dual';
+                console.log('[Crossfade 10s] Dual-YT listo:', upcoming.title);
+                return;
+              } catch (_) {}
+            }
           }
-        );
+          // Móvil o segundo iframe aún no listo: transición audible fade-out -> fade-in
+          state.nextQueuedTrack = upcoming;
+          state.nextQueuedMode = 'yt_fade';
+          console.log('[Crossfade] Transición suave YT preparada:', upcoming.title);
+          return;
+        }
+        state.isPreloadingNext = false;
       }).catch(() => {
         state.isPreloadingNext = false;
       });
     }
   }
 
-  // 2. Disparar Crossfade de 10 segundos continuos solo si fadeAudio confirmó reproducción lista
-  if (remaining <= 10 && remaining > 0.6 && !state.isCrossfading && state.nextQueuedTrack && state.fadeAudio && (state.fadeAudio.src || state.fadeAudio._hlsInstance) && state.fadeAudio.readyState >= 2) {
-    start10sCrossfade();
+  // 2. Disparar la transición según el modo listo
+  const triggerAt = Math.min(state.crossfadeSec || 10, 10);
+  if (!state.nextQueuedTrack) return;
+
+  if (state.nextQueuedMode === 'native') {
+    if (remaining <= triggerAt && remaining > 0.8 && state.fadeAudio && (state.fadeAudio.src || state.fadeAudio._hlsInstance) && state.fadeAudio.readyState >= 2) {
+      start10sCrossfade();
+    }
+  } else if (state.nextQueuedMode === 'yt_dual') {
+    if (remaining <= triggerAt && remaining > 1.2 && ytFadePlayer && ytFadeReady) {
+      startDualYtCrossfade();
+    }
+  } else if (state.nextQueuedMode === 'yt_fade') {
+    if (remaining <= 5.5 && remaining > 0.6) {
+      startSoftFadeTransition(remaining);
+    }
   }
+}
+
+function startSoftFadeTransition(remainingSec) {
+  if (state.isCrossfading) return;
+  const nextTrack = state.nextQueuedTrack;
+  if (!nextTrack) return;
+  state.isCrossfading = true;
+  const isYt = (state.playbackSource === 'full' || state.playbackSource === 'full_yt') && ytPlayer && typeof ytPlayer.setVolume === 'function';
+  const fadeMs = Math.max(1200, Math.min(4800, Math.round((remainingSec - 0.5) * 1000)));
+  const totalSteps = Math.max(12, Math.round(fadeMs / 100));
+  let step = 0;
+
+  if (crossfadeInterval) clearInterval(crossfadeInterval);
+  crossfadeInterval = setInterval(() => {
+    step++;
+    const progress = Math.min(1, step / totalSteps);
+    if (isYt) {
+      try { ytPlayer.setVolume(Math.round(Math.max(0, 100 * (1 - progress)))); } catch (_) {}
+    } else if (state.activeAudio) {
+      state.activeAudio.volume = Math.max(0, 1 - progress);
+    }
+    if (step >= totalSteps) {
+      clearInterval(crossfadeInterval);
+      crossfadeInterval = null;
+      const target = nextTrack;
+      const wasQueueFirst = state.queue && state.queue[0] === target;
+      cancelCrossfade();
+      if (wasQueueFirst) {
+        state.queue.shift();
+        updateQueueBadge();
+        renderQueueItems();
+      }
+      if (state.currentMode === 'playlist' && state.userPlaylist) {
+        const idx = state.userPlaylist.findIndex(t => (t.id && target.id && t.id === target.id) || (t.title === target.title && t.artist === target.artist));
+        if (idx !== -1) {
+          state.activeCoverflowIndex = idx;
+          renderCoverflow();
+          renderPlaylistTracklist();
+        }
+      }
+      playFullSong(target.artist, target.title, target.coverXl || target.cover, target.album || target.albumTitle, target.duration, target.preview, target.videoId || target.video_id, { fadeInMs: 3200 });
+    }
+  }, 100);
+}
+
+function startDualYtCrossfade() {
+  if (state.isCrossfading) return;
+  const nextTrack = state.nextQueuedTrack;
+  const outYt = ytPlayer;
+  const inYt = ytFadePlayer;
+  if (!nextTrack || !inYt || !outYt) return;
+
+  state.isCrossfading = true;
+  ytFadeIsPlaying = false;
+  try {
+    inYt.unMute();
+    inYt.setVolume(0);
+    inYt.playVideo();
+  } catch (_) {
+    state.isCrossfading = false;
+    state.nextQueuedMode = 'yt_fade';
+    return;
+  }
+
+  let waited = 0;
+  const waitStart = setInterval(() => {
+    waited += 120;
+    if (!state.isCrossfading) {
+      clearInterval(waitStart);
+      return;
+    }
+    if (ytFadeIsPlaying) {
+      clearInterval(waitStart);
+      let step = 0;
+      const totalSteps = 100;
+      if (crossfadeInterval) clearInterval(crossfadeInterval);
+      crossfadeInterval = setInterval(() => {
+        step++;
+        const progress = Math.min(1, step / totalSteps);
+        try { outYt.setVolume(Math.round(Math.max(0, 100 * (1 - progress)))); } catch (_) {}
+        try { inYt.setVolume(Math.round(Math.min(100, 100 * progress))); } catch (_) {}
+        if (step >= totalSteps) {
+          clearInterval(crossfadeInterval);
+          crossfadeInterval = null;
+          completeCrossfade();
+        }
+      }, 100);
+    } else if (waited >= 1800) {
+      clearInterval(waitStart);
+      try { inYt.pauseVideo(); } catch (_) {}
+      state.isCrossfading = false;
+      state.nextQueuedMode = 'yt_fade';
+      startSoftFadeTransition(5);
+    }
+  }, 120);
 }
 
 function start10sCrossfade() {
@@ -4664,21 +5008,19 @@ function start10sCrossfade() {
   state.fadeAudio.volume = 0;
   state.fadeAudio.play().then(() => {
     let step = 0;
-    const totalSteps = 100; // 100 pasos * 100ms = 10.000 ms (10s)
+    const totalSteps = 100;
     if (crossfadeInterval) clearInterval(crossfadeInterval);
 
     crossfadeInterval = setInterval(() => {
       step++;
-      const progress = step / totalSteps; // 0.00 -> 1.00
+      const progress = step / totalSteps;
 
-      // Bajar volumen de la actual (sea YouTube o Audio HTML5)
       if (isYt) {
         try { ytPlayer.setVolume(Math.round(Math.max(0, 100 * (1 - progress)))); } catch (_) {}
       } else if (state.activeAudio) {
         state.activeAudio.volume = Math.max(0, 1 - progress);
       }
 
-      // Subir volumen de la nueva
       if (state.fadeAudio) {
         state.fadeAudio.volume = Math.min(1, progress);
       }
@@ -4692,6 +5034,9 @@ function start10sCrossfade() {
   }).catch(err => {
     console.warn('[Dual Audio Crossfade play error]', err);
     state.isCrossfading = false;
+    if (nextTrack && (nextTrack.videoId || nextTrack.video_id)) {
+      state.nextQueuedMode = 'yt_fade';
+    }
   });
 }
 
@@ -4701,62 +5046,71 @@ function completeCrossfade() {
     crossfadeInterval = null;
   }
 
-  // Detener la que terminó
-  if (ytPlayer && typeof ytPlayer.pauseVideo === 'function') {
-    try {
-      ytPlayer.pauseVideo();
-      ytPlayer.setVolume(100);
-    } catch (_) {}
-    stopYtProgress();
-  }
-
-  if (state.activeAudio) {
-    try {
-      state.activeAudio.pause();
-      state.activeAudio.currentTime = 0;
-      state.activeAudio.volume = 1;
-    } catch (_) {}
-  }
-
-  // Swap de instancias A y B para que la que subió de volumen ahora sea la principal
-  const temp = state.activeAudio;
-  state.activeAudio = state.fadeAudio;
-  state.fadeAudio = temp;
-  state.activeAudio.volume = 1;
-  state.playbackSource = 'full_stream';
-
+  const mode = state.nextQueuedMode || 'native';
   const newTrack = state.nextQueuedTrack;
+
+  if (mode === 'yt_dual' && ytFadePlayer) {
+    const oldYt = ytPlayer;
+    if (oldYt && typeof oldYt.pauseVideo === 'function') {
+      try { oldYt.pauseVideo(); oldYt.setVolume(100); } catch (_) {}
+    }
+    if (state.activeAudio) {
+      try { state.activeAudio.pause(); state.activeAudio.currentTime = 0; state.activeAudio.volume = 1; } catch (_) {}
+    }
+    ytPlayer = ytFadePlayer;
+    ytFadePlayer = oldYt;
+    ytFadeIsPlaying = false;
+    try { ytPlayer.unMute(); ytPlayer.setVolume(100); } catch (_) {}
+    state.playbackSource = 'full';
+    startYtProgress();
+  } else {
+    if (ytPlayer && typeof ytPlayer.pauseVideo === 'function') {
+      try { ytPlayer.pauseVideo(); ytPlayer.setVolume(100); } catch (_) {}
+      stopYtProgress();
+    }
+    if (state.activeAudio) {
+      try { state.activeAudio.pause(); state.activeAudio.currentTime = 0; state.activeAudio.volume = 1; } catch (_) {}
+    }
+    const temp = state.activeAudio;
+    state.activeAudio = state.fadeAudio;
+    state.fadeAudio = temp;
+    state.activeAudio.volume = 1;
+    state.playbackSource = 'full_stream';
+  }
 
   state.isCrossfading = false;
   state.isPreloadingNext = false;
   state.nextQueuedTrack = null;
+  state.nextQueuedMode = null;
+  state.upcomingShuffleTrack = null;
 
   if (newTrack) {
     state.currentTrack = newTrack;
     if (playerTitle) playerTitle.innerText = newTrack.title || 'Canción';
     if (playerArtist) playerArtist.innerHTML = formatArtistPills(newTrack.artist || 'Artista');
-    if (newTrack.cover && playerCover) playerCover.src = newTrack.cover;
+    const cov = newTrack.coverXl || newTrack.cover;
+    if (cov && playerCover) playerCover.src = cov;
+    if (playerAlbum) playerAlbum.innerText = newTrack.album || newTrack.albumTitle || 'Álbum Oficial';
     updateMediaSession(newTrack);
-    updateAppleMusicTrackInfo(newTrack);
+    updateAppleMusicTrackInfo(newTrack, { forceReset: true });
 
-    // Actualizar cola
     if (state.queue && state.queue.length > 0 && state.queue[0] === newTrack) {
       state.queue.shift();
       updateQueueBadge();
       renderQueueItems();
     }
-    // Sincronizar Coverflow si estamos en playlist
     if (state.currentMode === 'playlist' && state.userPlaylist) {
-      const idx = state.userPlaylist.findIndex(t => t.title === newTrack.title && t.artist === newTrack.artist);
+      const idx = state.userPlaylist.findIndex(t => (t.id && newTrack.id && t.id === newTrack.id) || (t.title === newTrack.title && t.artist === newTrack.artist));
       if (idx !== -1) {
         state.activeCoverflowIndex = idx;
         if (typeof updateCoverflowClasses === 'function') updateCoverflowClasses();
+        if (typeof renderPlaylistTracklist === 'function') renderPlaylistTracklist();
       }
     }
     trackAnalyticsEvent('song_played', {
       title: newTrack.title,
       artist: newTrack.artist,
-      source: 'crossfade_10s'
+      source: mode === 'yt_dual' ? 'crossfade_dual_yt' : 'crossfade_10s'
     });
   }
 }
@@ -4803,11 +5157,11 @@ function setPlayingState(playing) {
         amMotionVideo.play().catch(() => {});
       }
     }
-    if (amAmbientMotionVideo && !amAmbientMotionVideo.classList.contains('hidden')) {
-      amAmbientMotionVideo.play().catch(() => {});
-    }
     if (amHeroMotionVideo && !amHeroMotionVideo.classList.contains('hidden')) {
       amHeroMotionVideo.play().catch(() => {});
+      if (appleMusicState.isOpen && appleMusicModal && appleMusicModal.classList.contains('has-motion-fullscreen')) {
+        startAmbientCanvasLoop();
+      }
     }
   } else {
     iconPlay.classList.remove('hidden');
@@ -4822,9 +5176,7 @@ function setPlayingState(playing) {
       amMotionVideo.classList.remove('auto-moving');
       amMotionVideo.pause();
     }
-    if (amAmbientMotionVideo) {
-      amAmbientMotionVideo.pause();
-    }
+    stopAmbientCanvasLoop();
     if (amHeroMotionVideo) {
       amHeroMotionVideo.pause();
     }
@@ -5675,11 +6027,15 @@ function openAppleMusicModal() {
     ? (ytPlayer.getDuration() || state.currentTrack.duration || 0)
     : (state.audio ? (state.audio.duration || state.currentTrack.duration || 0) : (state.currentTrack.duration || 0));
   updateAppleMusicProgress(cur, dur);
+  if (appleMusicModal && appleMusicModal.classList.contains('has-motion-fullscreen') && state.isPlaying) {
+    startAmbientCanvasLoop();
+  }
 }
 
 function closeAppleMusicModal() {
   if (!appleMusicModal) return;
   closeMoreMenu();
+  stopAmbientCanvasLoop();
   appleMusicState.isOpen = false;
   appleMusicModal.classList.add('hidden');
   appleMusicModal.classList.remove('am-pointer-inside');
@@ -5840,6 +6196,11 @@ async function fetchLyricsDataFast(artist, title, duration = 0) {
   }
 
   let lyricsData = null;
+  const hasIntroGapDefect = (lrc) => {
+    if (!lrc) return false;
+    const lines = parseLrc(lrc);
+    return lines.length >= 2 && (lines[1].time - lines[0].time) >= 7.5 && lines[0].time < 4;
+  };
   try {
     const durQuery = (targetDur > 30 && targetDur !== 180) ? `&duration=${encodeURIComponent(targetDur)}` : '';
     const getUrl = `https://lrclib.net/api/get?artist_name=${encodeURIComponent(cleanArtist)}&track_name=${encodeURIComponent(cleanTitle)}${durQuery}`;
@@ -5854,7 +6215,8 @@ async function fetchLyricsDataFast(artist, title, duration = 0) {
     console.warn('LrcLib get error:', err.message);
   }
 
-  if (!lyricsData) {
+  // Si no hay letra o la versión devuelta tiene un hueco de video oficial (>7.5s entre línea 1 y 2, caso Bad Bunny "No Te Hagas"), buscar versión de estudio exacta
+  if (!lyricsData || !lyricsData.syncedLyrics || hasIntroGapDefect(lyricsData.syncedLyrics)) {
     try {
       const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(cleanArtist + ' ' + cleanTitle)}`;
       const sRes = await fetch(searchUrl);
@@ -5874,7 +6236,8 @@ async function fetchLyricsDataFast(artist, title, duration = 0) {
               if (xt === normTit) sc += 200;
               else if (xt.includes(normTit) || normTit.includes(xt)) sc += 120;
               if (x.syncedLyrics) sc += 150;
-              if (!wantsLive && /live|en vivo/i.test(xt)) sc -= 300;
+              if (hasIntroGapDefect(x.syncedLyrics)) sc -= 180;
+              if (!wantsLive && /live|en vivo|paused|karaoke|slowed/i.test(xt)) sc -= 350;
               if (targetDur > 30 && targetDur !== 180 && Number.isFinite(x.duration)) {
                 const diff = Math.abs(x.duration - targetDur);
                 if (diff <= 3) sc += 180;
@@ -5885,7 +6248,9 @@ async function fetchLyricsDataFast(artist, title, duration = 0) {
               return { x, sc };
             })
             .sort((a, b) => b.sc - a.sc);
-          lyricsData = scored[0]?.x || null;
+          if (scored[0]?.x && (!lyricsData || scored[0].sc > 300 || !hasIntroGapDefect(scored[0].x.syncedLyrics))) {
+            lyricsData = scored[0].x;
+          }
         }
       }
     } catch (err) {
@@ -5914,6 +6279,7 @@ async function fetchAppleMusicLyrics(artist, title, duration = 0) {
 
   const lyricsData = await fetchLyricsDataFast(artist, title, duration);
   if (reqId !== lyricsRequestId) return; // Evita pisar letras de la canción actual con una respuesta atrasada
+  appleMusicState.lyricsMetaDur = Number(lyricsData?.duration) || 0;
   renderLyrics(lyricsData, title, artist);
 }
 
@@ -6011,8 +6377,22 @@ function renderPlainLyrics(plainText) {
 function updateLyricsSync(currentTime) {
   if (!appleMusicState.lyrics || appleMusicState.lyrics.length === 0) return;
 
+  // Si estamos en un video musical de YouTube con intro/skit más largo que la pista de estudio (ej: 244s vs 233s = +11s), compensar el desfase automáticamente
+  let introOffset = 0;
+  if ((state.playbackSource === 'full' || state.playbackSource === 'full_yt') && ytPlayer && typeof ytPlayer.getDuration === 'function') {
+    const ytDur = ytPlayer.getDuration() || 0;
+    const metaDur = appleMusicState.lyricsMetaDur || state.currentTrack?.duration || 0;
+    const firstLine = appleMusicState.lyrics[0]?.time ?? 0;
+    if (ytDur > 60 && metaDur > 60 && firstLine < 4) {
+      const diff = ytDur - metaDur;
+      if (diff >= 6 && diff <= 25) {
+        introOffset = diff;
+      }
+    }
+  }
+
   let activeIdx = -1;
-  const offsetTime = currentTime + 0.25;
+  const offsetTime = Math.max(0, currentTime - introOffset + 0.2);
 
   for (let i = 0; i < appleMusicState.lyrics.length; i++) {
     if (offsetTime >= appleMusicState.lyrics[i].time) {

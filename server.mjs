@@ -1812,7 +1812,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.8.1', status: 'online', engine: 'Vice Music 3D Coverflow + 60fps Edge Canvas + Universal Dual Crossfade + Strict Vocal Check' }));
+      return res.end(JSON.stringify({ version: '8.8.2', status: 'online', engine: 'Vice Music 3D Coverflow + Zero-Freeze Edge Canvas + Universal Dual Crossfade + VIP Login Only' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT
@@ -1856,7 +1856,7 @@ const server = http.createServer(async (req, res) => {
       }, null, 2));
     }
 
-    // 0.004 ESTADO DE SUSCRIPCIÓN VIP Y FACTURACIÓN
+    // 0.004 ESTADO DE CUENTA VIP AUTORIZADA (SIN PASARELAS DE PAGO)
     if (pathname === '/api/subscription-status') {
       const user = (reqUrl.searchParams.get('user') || '').trim();
       const isVip = isUserVipActive(user);
@@ -1865,145 +1865,12 @@ const server = http.createServer(async (req, res) => {
       return res.end(JSON.stringify({
         success: true,
         isVip,
+        active: isVip,
         username: user,
         role: userObj?.role || (user === 'admin' ? 'VIP Admin' : 'Member'),
         subscription_status: userObj?.subscription_status || (isVip ? 'active' : 'inactive'),
-        subscription_expires_at: userObj?.subscription_expires_at || null,
-        priceCop: 10000
+        subscription_expires_at: userObj?.subscription_expires_at || null
       }));
-    }
-
-    // 0.005 STRIPE: CREAR SESIÓN DE CHECKOUT PARA COBRO MENSUAL ($10.000 COP)
-    if (pathname === '/api/stripe/create-checkout-session' && req.method === 'POST') {
-      let body = '';
-      req.on('data', chunk => { body += chunk; });
-      req.on('end', async () => {
-        try {
-          const parsed = JSON.parse(body || '{}');
-          const username = (parsed.username || '').trim();
-          if (!username) throw new Error('Debes iniciar sesión para suscribirte');
-
-          const stripeKey = process.env.STRIPE_SECRET_KEY;
-          if (!stripeKey || stripeKey.includes('placeholder')) {
-            // Activación demo inmediata si no se ha configurado la API Key privada en Render
-            const activated = setUserVip(username, 'active');
-            res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-            return res.end(JSON.stringify({
-              success: true,
-              demo: true,
-              message: '⚡ Acceso VIP Demo activado por 30 días para pruebas. Para pagos reales con tarjeta/PSE, agrega STRIPE_SECRET_KEY en las variables de Render.',
-              expiresAt: activated.subscription_expires_at
-            }));
-          }
-
-          // Checkout Session oficial de Stripe
-          const params = new URLSearchParams();
-          params.append('payment_method_types[0]', 'card');
-          params.append('mode', 'payment'); // Pago mensual recurrente o pase de 30 días
-          params.append('line_items[0][price_data][currency]', 'cop');
-          params.append('line_items[0][price_data][unit_amount]', '1000000'); // $10,000 COP
-          params.append('line_items[0][price_data][product_data][name]', 'VICE VIP PASS - Renovación Mensual');
-          params.append('line_items[0][price_data][product_data][description]', 'Descargas ilimitadas MP3 320 kbps y álbumes FLAC .ZIP + Audio Master');
-          params.append('client_reference_id', username);
-          params.append('metadata[username]', username);
-          params.append('success_url', `https://vice-music.onrender.com/?vip_success=true&user=${encodeURIComponent(username)}`);
-          params.append('cancel_url', 'https://vice-music.onrender.com/?vip_cancel=true');
-
-          const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${stripeKey}`,
-              'Content-Type': 'application/x-www-form-urlencoded'
-            },
-            body: params.toString()
-          });
-
-          const session = await stripeRes.json();
-          if (!stripeRes.ok) {
-            throw new Error(session.error?.message || 'Error al conectar con Stripe');
-          }
-
-          res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-          return res.end(JSON.stringify({ success: true, url: session.url, sessionId: session.id }));
-        } catch (err) {
-          res.writeHead(400, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-          return res.end(JSON.stringify({ success: false, error: err.message }));
-        }
-      });
-      return;
-    }
-
-    // 0.006 STRIPE: WEBHOOK PARA RENOVACIÓN MENSUAL AUTOMÁTICA
-    if (pathname === '/api/stripe/webhook' && req.method === 'POST') {
-      let body = '';
-      req.on('data', chunk => { body += chunk; });
-      req.on('end', () => {
-        try {
-          const event = JSON.parse(body || '{}');
-          console.log('🔔 [Stripe Webhook] Evento recibido:', event.type);
-          if (event.type === 'checkout.session.completed' || event.type === 'invoice.payment_succeeded') {
-            const session = event.data?.object;
-            const username = session?.client_reference_id || session?.metadata?.username;
-            if (username) {
-              setUserVip(username, 'active', null, session.customer, session.subscription);
-              console.log(`✅ [Stripe] Membresía VIP renovada con éxito por 30 días para ${username}`);
-            }
-          }
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ received: true }));
-        } catch (_) {
-          res.writeHead(400);
-          res.end();
-        }
-      });
-      return;
-    }
-
-    // 0.007 ACTIVACIÓN VIP DE PRUEBA / MANUAL
-    if (pathname === '/api/stripe/activate-test-vip' && req.method === 'POST') {
-      let body = '';
-      req.on('data', chunk => { body += chunk; });
-      req.on('end', () => {
-        try {
-          const { username } = JSON.parse(body || '{}');
-          if (!username) throw new Error('Usuario requerido');
-          const resVip = setUserVip(username, 'active');
-          res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-          return res.end(JSON.stringify({ success: true, message: `Membresía VIP activada para ${username}`, expiresAt: resVip.subscription_expires_at }));
-        } catch (e) {
-          res.writeHead(400, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-          return res.end(JSON.stringify({ success: false, error: e.message }));
-        }
-      });
-      return;
-    }
-
-    // 0.008 ACTIVACIÓN VIP POR TRANSFERENCIA BANCOLOMBIA / NEQUI ($10.000 COP)
-    if (pathname === '/api/vip/confirm-transfer' && req.method === 'POST') {
-      let body = '';
-      req.on('data', chunk => { body += chunk; });
-      req.on('end', () => {
-        try {
-          const { username, reference } = JSON.parse(body || '{}');
-          if (!username) {
-            res.writeHead(400, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-            return res.end(JSON.stringify({ error: 'Debes iniciar sesión para activar tu membresía' }));
-          }
-          const cleanRef = (reference || 'BANCOLOMBIA_' + Date.now()).trim();
-          const activated = setUserVip(username, 'active', null, 'Bancolombia_95962750444', cleanRef);
-          console.log(`👑 [VIP Transferencia]: Usuario ${username} activado por 30 días con ref ${cleanRef}`);
-          res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-          return res.end(JSON.stringify({
-            success: true,
-            message: '¡Membresía VIP Activada con éxito por 30 días! Descargas ilimitadas habilitadas.',
-            expiresAt: activated.subscription_expires_at
-          }));
-        } catch (e) {
-          res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-          res.end(JSON.stringify({ error: e.message }));
-        }
-      });
-      return;
     }
 
     // 0.01 TEST YTDL & DEBUG RENDER
@@ -2925,7 +2792,7 @@ const server = http.createServer(async (req, res) => {
       if (!isUserVipActive(authUser)) {
         res.writeHead(403, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
         return res.end(JSON.stringify({
-          error: 'Membresía VIP requerida para descargar música oficial en 320 kbps y FLAC. Renueva tu factura o suscripción mensual por $10.000 COP.',
+          error: 'Cuenta VIP autorizada requerida para descargar música en 320 kbps y FLAC.',
           requireVip: true
         }));
       }
@@ -3151,7 +3018,7 @@ function stripOldId3(mp3Buffer) {
       if (!isUserVipActive(authUser)) {
         res.writeHead(403, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
         return res.end(JSON.stringify({
-          error: 'Membresía VIP requerida para descargar canciones en 320 kbps y FLAC. Renueva tu factura o suscripción mensual por $10.000 COP.',
+          error: 'Cuenta VIP autorizada requerida para descargar canciones en 320 kbps y FLAC.',
           requireVip: true
         }));
       }

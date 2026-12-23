@@ -6823,7 +6823,7 @@ body {
   display: block;
   z-index: 1;
   pointer-events: none;
-  filter: blur(14px) saturate(1.03);
+  filter: blur(16px) saturate(1.04);
   transform: translateZ(0);
   will-change: filter;
 }

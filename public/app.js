@@ -283,8 +283,7 @@ function enqueueDownload(track) {
       .then(r => r.json())
       .then(sub => {
         if (!sub || !sub.active) {
-          openVipModal();
-          showToast('👑 Membresía VIP inactiva ($10.000 COP/mes). Renuévala para descargar.');
+          showToast('🔒 Tu cuenta no está autorizada para descargar todavía. Usa una cuenta VIP autorizada.');
           return;
         }
         proceedEnqueueDownload(track);
@@ -490,8 +489,8 @@ function drawAmbientFrameFromMedia(mediaEl) {
     const cTop = stageRect.top - bleed;
     const cW = stageRect.width + bleed * 2;
     const cH = stageRect.height + bleed * 2;
-    const targetW = 288;
-    const targetH = Math.max(120, Math.min(420, Math.round(targetW * (cH / cW))));
+    const targetW = 160;
+    const targetH = Math.max(90, Math.min(260, Math.round(targetW * (cH / cW))));
     if (amAmbientCanvas.width !== targetW || amAmbientCanvas.height !== targetH) {
       amAmbientCanvas.width = targetW;
       amAmbientCanvas.height = targetH;
@@ -499,7 +498,6 @@ function drawAmbientFrameFromMedia(mediaEl) {
     const W = amAmbientCanvas.width;
     const H = amAmbientCanvas.height;
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
 
     let dx = 0, dy = 0, dw = W, dh = H;
     if (isVideo) {
@@ -621,30 +619,42 @@ function startAmbientCanvasLoop() {
     if (amHeroMotionVideo && !amHeroMotionVideo.classList.contains('hidden')) {
       drawAmbientFrameFromMedia(amHeroMotionVideo);
     }
-    if (amHeroMotionVideo && !amHeroMotionVideo.paused && appleMusicState.isOpen && !document.hidden) {
-      scheduleNext();
-    }
+    // Mantener vivo el callback aunque el navegador pause brevemente al cambiar de pestaña (rvfc consume 0% CPU mientras no llegan frames nuevos)
+    scheduleNext();
   };
 
-  // Pintar inmediatamente el cuadro actual antes del próximo vsync
   drawAmbientFrameFromMedia(amHeroMotionVideo);
-  if (!amHeroMotionVideo.paused && appleMusicState.isOpen && !document.hidden) {
-    scheduleNext();
+  scheduleNext();
+}
+
+function resumeMotionArtworkAndEdges() {
+  if (!appleMusicState.isOpen || document.hidden) return;
+  if (!appleMusicModal || !appleMusicModal.classList.contains('has-motion-fullscreen')) return;
+  if (amHeroMotionVideo && !amHeroMotionVideo.classList.contains('hidden')) {
+    if (state.isPlaying && amHeroMotionVideo.paused) {
+      amHeroMotionVideo.play().catch(() => {});
+    }
+    drawAmbientFrameFromMedia(amHeroMotionVideo);
+    startAmbientCanvasLoop();
   }
 }
 
 if (amHeroMotionVideo) {
-  amHeroMotionVideo.addEventListener('seeked', () => {
-    if (appleMusicModal && appleMusicModal.classList.contains('has-motion-fullscreen')) {
-      drawAmbientFrameFromMedia(amHeroMotionVideo);
-    }
+  ['seeked', 'loadeddata', 'canplay', 'playing', 'play'].forEach(evName => {
+    amHeroMotionVideo.addEventListener(evName, () => {
+      if (!appleMusicState.isOpen || document.hidden) return;
+      if (appleMusicModal && appleMusicModal.classList.contains('has-motion-fullscreen')) {
+        drawAmbientFrameFromMedia(amHeroMotionVideo);
+        if (ambientRvfcId === null && ambientRafId === null) {
+          startAmbientCanvasLoop();
+        }
+      }
+    });
   });
 }
-window.addEventListener('resize', () => {
-  if (appleMusicState.isOpen && appleMusicModal && appleMusicModal.classList.contains('has-motion-fullscreen') && amHeroMotionVideo) {
-    drawAmbientFrameFromMedia(amHeroMotionVideo);
-  }
-});
+window.addEventListener('resize', resumeMotionArtworkAndEdges);
+window.addEventListener('focus', resumeMotionArtworkAndEdges);
+window.addEventListener('pageshow', resumeMotionArtworkAndEdges);
 
 function destroyMotionSlot(slotKey, videoEl) {
   if (motionHlsMap.has(slotKey)) {
@@ -1188,84 +1198,11 @@ function updateAuthUI() {
 }
 
 // ========================================================
-// SISTEMA DE MEMBRESÍA VIP STRIPE & GESTIÓN DE FACTURACIÓN
+// GESTIÓN DE CUENTA VIP AUTORIZADA (SIN PASARELAS DE PAGO)
 // ========================================================
-function openVipModal() {
-  const modal = document.getElementById('vipSubscriptionModal');
-  if (modal) {
-    modal.classList.remove('hidden');
-    const auth = getAuthUser();
-    trackAnalyticsEvent('vip_modal_opened', { user: auth ? auth.user : 'guest' });
-  }
-}
-
-function closeVipModal() {
-  const modal = document.getElementById('vipSubscriptionModal');
-  if (modal) {
-    modal.classList.add('hidden');
-  }
-}
-
-async function refreshVipHeaderUI() {
-  const user = getAuthUser();
-  const vipBtn = document.getElementById('btnOpenVip');
-  if (!vipBtn) return;
-
-  // Membresía VIP permanentemente activa en la interfaz (sin botones de renovar molestos)
-  vipBtn.innerHTML = '<span class="vip-crown">👑</span><span class="vip-btn-label">VIP ACTIVO</span>';
-  vipBtn.classList.add('vip-active');
-  vipBtn.title = 'Membresía VIP Activa - Descargas ilimitadas y audio completo HD';
-}
-
-async function handleStripeSubscribe() {
-  const user = getAuthUser();
-  if (!user || !user.user) {
-    closeVipModal();
-    openLoginModal('Inicia sesión o regístrate para activar tu Membresía VIP ($10.000 COP/mes).', () => {
-      openVipModal();
-    });
-    return;
-  }
-
-  const btn = document.getElementById('btnStripeSubscribe');
-  const originalHtml = btn ? btn.innerHTML : null;
-  if (btn) {
-    btn.disabled = true;
-    btn.innerHTML = '<div class="login-spinner" style="margin: 0 auto;"></div><span>Conectando con Stripe Checkout...</span>';
-  }
-
-  trackAnalyticsEvent('stripe_checkout_initiated', { username: user.user });
-
-  try {
-    const res = await fetch('/api/stripe/create-checkout-session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        username: user.user,
-        email: `${user.user}@vicemusic.vip`
-      })
-    });
-    const data = await res.json();
-    if (data.checkoutUrl) {
-      window.location.href = data.checkoutUrl;
-      return;
-    } else if (data.demoActivation) {
-      closeVipModal();
-      showToast('👑 ' + data.message);
-      showTopRightToast('Membresía VIP Activada', 'Pase mensual activo ($10.000 COP). Descargas habilitadas.', 'success');
-      refreshVipHeaderUI();
-    } else {
-      showToast('Error conectando con Stripe: ' + (data.error || 'Intenta de nuevo'));
-    }
-  } catch (err) {
-    showToast('Error de conexión con Stripe: ' + err.message);
-  } finally {
-    if (btn && originalHtml) {
-      btn.disabled = false;
-      btn.innerHTML = originalHtml;
-    }
-  }
-}
+function openVipModal() {}
+function closeVipModal() {}
+async function refreshVipHeaderUI() {}
 
 function openLoginModal(subtitle = null, onLoginSuccess = null) {
   pendingPostAuthAction = (typeof onLoginSuccess === 'function') ? onLoginSuccess : null;
@@ -1628,89 +1565,7 @@ function setupEventListeners() {
     });
   }
 
-  // Eventos VIP Pass & Stripe Checkout ($10.000 COP)
-  const btnOpenVip = document.getElementById('btnOpenVip');
-  if (btnOpenVip) btnOpenVip.addEventListener('click', openVipModal);
-
-  const btnCloseVipModal = document.getElementById('btnCloseVipModal');
-  if (btnCloseVipModal) btnCloseVipModal.addEventListener('click', closeVipModal);
-
-  const vipModalBackdrop = document.getElementById('vipModalBackdrop');
-  if (vipModalBackdrop) vipModalBackdrop.addEventListener('click', closeVipModal);
-
-  const btnCopyAcc = document.getElementById('btnCopyAcc');
-  if (btnCopyAcc) {
-    btnCopyAcc.addEventListener('click', () => {
-      const num = '95962750444';
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(num).then(() => {
-          showToast('📋 Número de cuenta copiado: ' + num);
-        }).catch(() => {
-          showToast('Cuenta Bancolombia: ' + num);
-        });
-      } else {
-        showToast('Cuenta Bancolombia: ' + num);
-      }
-    });
-  }
-
-  const btnConfirmTransfer = document.getElementById('btnConfirmTransfer');
-  if (btnConfirmTransfer) {
-    btnConfirmTransfer.addEventListener('click', async () => {
-      const user = typeof getAuthUser === 'function' ? getAuthUser() : null;
-      if (!user || !user.user) {
-        closeVipModal();
-        openLoginModal('Inicia sesión para registrar tu comprobante de pago VIP.', () => openVipModal());
-        return;
-      }
-      const refInput = document.getElementById('transferReferenceInput');
-      const refVal = (refInput ? refInput.value : '').trim();
-      if (!refVal) {
-        showToast('⚠️ Por favor ingresa el número de comprobante o referencia de tu transferencia.');
-        return;
-      }
-      btnConfirmTransfer.disabled = true;
-      btnConfirmTransfer.textContent = '...';
-      try {
-        const res = await fetch('/api/vip/confirm-transfer', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: user.user, reference: refVal })
-        });
-        const d = await res.json();
-        if (d && d.success) {
-          showToast('👑 ' + d.message);
-          showTopRightToast('Membresía VIP Activada', 'Pase mensual activo. Descargas ilimitadas listas.', 'success');
-          closeVipModal();
-          refreshVipHeaderUI();
-        } else {
-          showToast('Error: ' + (d.error || 'No se pudo verificar'));
-        }
-      } catch (err) {
-        showToast('Error de red al activar VIP: ' + err.message);
-      } finally {
-        btnConfirmTransfer.disabled = false;
-        btnConfirmTransfer.textContent = 'ACTIVAR';
-      }
-    });
-  }
-
-  const btnWompiPay = document.getElementById('btnWompiPay');
-  if (btnWompiPay) {
-    btnWompiPay.addEventListener('click', () => {
-      const user = typeof getAuthUser === 'function' ? getAuthUser() : null;
-      if (!user || !user.user) {
-        closeVipModal();
-        openLoginModal('Inicia sesión para pagar con PSE / Nequi.', () => openVipModal());
-        return;
-      }
-      showToast('⚡ Conectando con pasarela Bancolombia / PSE...');
-      // Si tienes un link de cobro de Wompi o ePayco se abre aquí, o se guía para transferir
-      const refInput = document.getElementById('transferReferenceInput');
-      if (refInput) refInput.focus();
-      showTopRightToast('Paga por Nequi o Bancolombia', 'Transfiere $10.000 COP a la cuenta 95962750444 y digita el comprobante', 'info');
-    });
-  }
+  // Descargas y acceso controlados por cuenta VIP autorizada (sin cobros ni pasarelas de pago)
 
   // ========================================================
   // EVENTOS REPRODUCTOR APPLE MUSIC (FULLSCREEN / MODAL)
@@ -4622,10 +4477,10 @@ function setupAudioElementListeners(audioEl) {
   });
 }
 
-// Mantener metadatos, posición y lienzo de bordes sincronizados al volver a la pestaña
+// Mantener metadatos, posición, video y lienzo de bordes vivos al volver a la pestaña
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && appleMusicState.isOpen && appleMusicModal && appleMusicModal.classList.contains('has-motion-fullscreen') && state.isPlaying) {
-    startAmbientCanvasLoop();
+  if (!document.hidden) {
+    resumeMotionArtworkAndEdges();
   }
   if (state.currentTrack && state.isPlaying) {
     updateMediaSession(state.currentTrack);
@@ -5104,6 +4959,10 @@ function completeCrossfade() {
     if (playerAlbum) playerAlbum.innerText = newTrack.album || newTrack.albumTitle || 'Álbum Oficial';
     updateMediaSession(newTrack);
     updateAppleMusicTrackInfo(newTrack, { forceReset: true });
+    updateAppleMusicProgress(0, newTrack.duration || 0);
+    if (appleMusicModal) {
+      appleMusicModal.classList.toggle('am-pointer-inside', appleMusicModal.matches(':hover'));
+    }
 
     if (state.queue && state.queue.length > 0 && state.queue[0] === newTrack) {
       state.queue.shift();
@@ -6038,9 +5897,7 @@ function openAppleMusicModal() {
     ? (ytPlayer.getDuration() || state.currentTrack.duration || 0)
     : (state.audio ? (state.audio.duration || state.currentTrack.duration || 0) : (state.currentTrack.duration || 0));
   updateAppleMusicProgress(cur, dur);
-  if (appleMusicModal && appleMusicModal.classList.contains('has-motion-fullscreen') && state.isPlaying) {
-    startAmbientCanvasLoop();
-  }
+  resumeMotionArtworkAndEdges();
 }
 
 function closeAppleMusicModal() {

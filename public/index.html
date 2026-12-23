@@ -66,7 +66,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,400;0,700;0,900;1,900&family=Orbitron:wght@600;900&family=Plus+Jakarta+Sans:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=8810">
+  <link rel="stylesheet" href="style.css?v=8820">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
 </head>
 <body>
@@ -91,19 +91,13 @@
       <div class="brand-text">
         <div style="display: flex; align-items: center; gap: 0.6rem;">
           <h1 class="logo-title">VICE<span>MUSIC</span></h1>
-          <span class="version-badge" id="versionBadge" title="Versión de Vice Music">v8.8.1</span>
+          <span class="version-badge" id="versionBadge" title="Versión de Vice Music">v8.8.2</span>
         </div>
         <p class="tagline">LEONIDA STATE // FULL ALBUMS & LOSSLESS VAULT</p>
       </div>
     </div>
     
     <div class="header-status">
-      <!-- Botón Membresía VIP -->
-      <button id="btnOpenVip" class="btn-vip-header" title="Membresía VIP Vice Music - $10.000 COP/mes">
-        <span class="vip-crown">👑</span>
-        <span class="vip-btn-label">VIP PASS</span>
-      </button>
-
       <!-- Sistema de Autenticación VIP Header -->
       <div id="authStatusWrapper" class="auth-status-wrapper">
         <button id="btnOpenLogin" class="btn-auth-header" title="Iniciar sesión VIP para descargas">
@@ -884,96 +878,11 @@
     </div>
   </div>
 
-  <!-- Modal Membresía VIP Stripe ($10.000 COP/mes) -->
-  <div id="vipSubscriptionModal" class="vip-modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="vipModalTitle">
-    <div class="vip-modal-backdrop" id="vipModalBackdrop"></div>
-    <div class="vip-modal-box">
-      <button class="vip-modal-close" id="btnCloseVipModal" aria-label="Cerrar">&times;</button>
-      <div class="vip-modal-header">
-        <div class="vip-badge-neon">👑 SUSCRIPCIÓN EXCLUSIVA</div>
-        <h3 id="vipModalTitle" class="vip-title">MEMBRESÍA VIP</h3>
-        <p class="vip-subtitle">Acceso ilimitado a descargas en calidad Ultra Máster (MP3 320 kbps &amp; FLAC Lossless).</p>
-      </div>
-
-      <div class="vip-pricing-card">
-        <div class="vip-price-tag">
-          <span class="vip-currency">$</span>
-          <span class="vip-amount">10.000</span>
-          <span class="vip-period">COP / mes</span>
-        </div>
-        <div class="vip-badge-renovation">🔄 Renovación mensual obligatoria para descargas</div>
-      </div>
-
-      <div class="vip-benefits-list">
-        <div class="vip-benefit-item">
-          <span class="vip-benefit-check">✓</span>
-          <span><strong>Descargas ilimitadas</strong> de pistas completas en MP3 320 kbps</span>
-        </div>
-        <div class="vip-benefit-item">
-          <span class="vip-benefit-check">✓</span>
-          <span><strong>Descarga de álbumes completos</strong> y discografías en archivo ZIP</span>
-        </div>
-        <div class="vip-benefit-item">
-          <span class="vip-benefit-check">✓</span>
-          <span><strong>Audio Hi-Fi Lossless FLAC</strong> directo a tu dispositivo</span>
-        </div>
-        <div class="vip-benefit-item">
-          <span class="vip-benefit-check">✓</span>
-          <span><strong>Reproducción continua en segundo plano</strong> y pantalla apagada en móvil</span>
-        </div>
-        <div class="vip-benefit-item">
-          <span class="vip-benefit-check">✓</span>
-          <span><strong>Crossfade ultra-suave de 10 segundos</strong> sin cortes entre temas</span>
-        </div>
-      </div>
-
-      <!-- Opciones de Pago Colombia (Bancolombia, Nequi, PSE & Wompi) -->
-      <div class="vip-colombia-payment">
-        <div class="vip-bank-info-box">
-          <div class="bank-header">
-            <span class="bank-tag">COLOMBIA 🇨🇴</span>
-            <span class="bank-name">BANCOLOMBIA / NEQUI</span>
-          </div>
-          <div class="bank-details">
-            <div class="bank-row">
-              <span class="bank-label">Tipo de Cuenta:</span>
-              <span class="bank-value">Ahorros</span>
-            </div>
-            <div class="bank-row">
-              <span class="bank-label">Número de Cuenta:</span>
-              <span class="bank-value bank-acc-num" id="bankAccNumber">95962750444</span>
-              <button type="button" class="btn-copy-acc" id="btnCopyAcc" title="Copiar número de cuenta">Copiar</button>
-            </div>
-            <div class="bank-row">
-              <span class="bank-label">Valor a Transferir:</span>
-              <span class="bank-value" style="color: #ffd700; font-weight: 800;">$10.000 COP / mes</span>
-            </div>
-          </div>
-
-          <div class="transfer-confirm-form">
-            <label for="transferReferenceInput" style="font-size: 0.75rem; color: #a29db8; display: block; margin-bottom: 4px;">NÚMERO DE COMPROBANTE / TRANSACCIÓN:</label>
-            <div style="display: flex; gap: 8px;">
-              <input type="text" id="transferReferenceInput" class="vip-ref-input" placeholder="Ej: 12345678 o Ref Nequi" autocomplete="off">
-              <button type="button" id="btnConfirmTransfer" class="btn-banco-confirm">ACTIVAR</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="vip-modal-actions" style="margin-top: 1rem;">
-          <button type="button" id="btnWompiPay" class="btn-wompi-pay" title="Pagar por PSE, Nequi, Botón Bancolombia o Tarjeta">
-            <span>⚡ PAGAR CON PSE / NEQUI (WOMPI BANCOLOMBIA)</span>
-          </button>
-          <p class="vip-security-note">🔒 Pagos directos sin intermediarios extranjeros. Depósito inmediato a Bancolombia.</p>
-        </div>
-      </div>
-    </div>
-  </div>
-
   <!-- Dual Audio Engine para Crossfade 10s y reproducción ininterrumpida con pantalla apagada en móvil -->
   <audio id="audioElementA" preload="auto" playsinline webkit-playsinline></audio>
   <audio id="audioElementB" preload="auto" playsinline webkit-playsinline></audio>
   
   <script src="https://www.youtube.com/iframe_api"></script>
-  <script src="app.js?v=8810"></script>
+  <script src="app.js?v=8820"></script>
 </body>
 </html>

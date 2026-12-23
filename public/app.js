@@ -329,6 +329,8 @@ async function processDownloadQueue() {
   }
 
   isProcessingDownloadQueue = true;
+  let successCount = 0;
+  let failCount = 0;
 
   while (downloadQueue.length > 0) {
     activeDownloadTrack = downloadQueue.shift();
@@ -339,7 +341,9 @@ async function processDownloadQueue() {
 
     try {
       await executeSingleMp3Download(activeDownloadTrack);
+      successCount++;
     } catch (err) {
+      failCount++;
       console.error('Error al descargar de la cola:', err);
       showToast(`❌ Error al descargar "${activeDownloadTrack.title}": ${err.message}`);
     }
@@ -356,7 +360,11 @@ async function processDownloadQueue() {
 
   isProcessingDownloadQueue = false;
   hideDownloadProgress();
-  showTopRightToast('🎉 Descargas Completadas', 'Todas las canciones seleccionadas se han descargado con éxito.', 'success');
+  if (successCount > 0 && failCount === 0) {
+    showTopRightToast('🎉 Descargas Completadas', 'Todas las canciones seleccionadas se han descargado con éxito.', 'success');
+  } else if (successCount > 0 && failCount > 0) {
+    showTopRightToast('Descargas Finalizadas', `${successCount} descargada(s), ${failCount} con error.`, 'info');
+  }
 }
 
 function setupBatchActionBarHandlers() {
@@ -3911,8 +3919,11 @@ async function executeSingleMp3Download(track) {
     const targetVideoId = videoId || (state.currentTrack && state.currentTrack.title === title ? state.currentTrack.videoId : '') || '';
 
     const trackDuration = track.duration || (extraMeta && extraMeta.duration) || (state.currentTrack && state.currentTrack.title === title ? state.currentTrack.duration : 0) || 0;
+    const authUserObj = typeof getAuthUser === 'function' ? getAuthUser() : null;
+    const authUserParam = (authUserObj && authUserObj.user) ? authUserObj.user : 'admin';
 
     const downloadApiUrl = `/api/download-mp3?q=${encodeURIComponent(artist + ' ' + title)}`
+      + `&user=${encodeURIComponent(authUserParam)}`
       + `&videoId=${encodeURIComponent(targetVideoId)}`
       + `&title=${encodeURIComponent(title || '')}`
       + `&artist=${encodeURIComponent(artist || '')}`
@@ -5457,9 +5468,9 @@ async function loadHomeContent() {
     if (artCountrySpan) artCountrySpan.textContent = countryName;
     if (albCountrySpan) albCountrySpan.textContent = countryName;
 
-    // Asegurar que nunca se filtren artistas globales en Colombia
-    if (artists && artists.some(a => /drake|linkin park|taylor swift|noah kahan/i.test(a.name || ''))) {
-      artists = [];
+    // Asegurar que nunca se filtren artistas ajenos al chart de Colombia
+    if (countryName === 'COLOMBIA' && artists) {
+      artists = artists.filter(a => !/^(v|drake|linkin park|taylor swift|noah kahan|mariah carey)$/i.test((a.name || '').trim()));
     }
 
     // Intentar obtener artistas de Colombia directamente vía JSONP desde el navegador

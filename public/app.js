@@ -483,10 +483,21 @@ function drawAmbientFrameFromMedia(mediaEl) {
   if (!ctx) return false;
 
   try {
+    const stageRect = amBgStage.getBoundingClientRect();
+    if (!stageRect.width || !stageRect.height) return false;
+    const bleed = 32;
+    const cLeft = stageRect.left - bleed;
+    const cTop = stageRect.top - bleed;
+    const cW = stageRect.width + bleed * 2;
+    const cH = stageRect.height + bleed * 2;
+    const targetW = 288;
+    const targetH = Math.max(120, Math.min(420, Math.round(targetW * (cH / cW))));
+    if (amAmbientCanvas.width !== targetW || amAmbientCanvas.height !== targetH) {
+      amAmbientCanvas.width = targetW;
+      amAmbientCanvas.height = targetH;
+    }
     const W = amAmbientCanvas.width;
     const H = amAmbientCanvas.height;
-    const canvasRect = amAmbientCanvas.getBoundingClientRect();
-    if (!canvasRect.width || !canvasRect.height) return false;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
 
@@ -494,17 +505,17 @@ function drawAmbientFrameFromMedia(mediaEl) {
     if (isVideo) {
       const hr = mediaEl.getBoundingClientRect();
       if (hr.width > 1 && hr.height > 1) {
-        dx = ((hr.left - canvasRect.left) / canvasRect.width) * W;
-        dy = ((hr.top - canvasRect.top) / canvasRect.height) * H;
-        dw = (hr.width / canvasRect.width) * W;
-        dh = (hr.height / canvasRect.height) * H;
+        dx = ((hr.left - cLeft) / cW) * W;
+        dy = ((hr.top - cTop) / cH) * H;
+        dw = (hr.width / cW) * W;
+        dh = (hr.height / cH) * H;
       }
     } else {
       // Portada estática como pre-relleno: cubrir todo el lienzo suavemente
-      const scale = Math.max(canvasRect.width / mw, canvasRect.height / mh);
+      const scale = Math.max(cW / mw, cH / mh);
       const sw = mw * scale;
       const sh = mh * scale;
-      ctx.drawImage(mediaEl, ((canvasRect.width - sw) / 2 / canvasRect.width) * W, ((canvasRect.height - sh) / 2 / canvasRect.height) * H, (sw / canvasRect.width) * W, (sh / canvasRect.height) * H);
+      ctx.drawImage(mediaEl, ((cW - sw) / 2 / cW) * W, ((cH - sh) / 2 / cH) * H, (sw / cW) * W, (sh / cH) * H);
       amAmbientCanvas.classList.remove('hidden');
       return true;
     }

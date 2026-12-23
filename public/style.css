@@ -6823,7 +6823,7 @@ body {
   display: block;
   z-index: 1;
   pointer-events: none;
-  filter: blur(18px) saturate(1.04);
+  filter: blur(14px) saturate(1.03);
   transform: translateZ(0);
   will-change: filter;
 }
@@ -6953,6 +6953,12 @@ body {
 
 /* Móvil / vertical: caja del video ajustada a su ancho real con fundido vertical corto sobre canvas sincronizado */
 @media (max-width: 768px), (max-aspect-ratio: 1/1) {
+  .apple-music-modal.has-motion-fullscreen .am-dj-pill {
+    white-space: nowrap !important;
+    font-size: 0.62rem !important;
+    padding: 0.36rem 0.62rem !important;
+    letter-spacing: 0.6px !important;
+  }
   .apple-music-modal.has-motion-fullscreen .am-hero-motion:not(.hidden) {
     display: block !important;
     left: 0 !important;

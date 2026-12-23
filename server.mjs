@@ -1856,7 +1856,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.9.1', status: 'online', engine: 'Vice Music 3D Coverflow + iOS Safe Headings + Verified SC MP3 Export + Reliable Crossfade' }));
+      return res.end(JSON.stringify({ version: '8.9.2', status: 'online', engine: 'Vice Music 3D Coverflow + iOS Safe Headings + Verified SC fMP4-to-MP3 320kbps + Reliable Crossfade' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT
@@ -3217,15 +3217,64 @@ function stripOldId3(mp3Buffer) {
 
         let audioStream = null;
         let ffmpeg = null;
+        let cancelScFeed = null;
         if (scInputUrl) {
           ffmpeg = spawn(ffmpegPath, [
-            '-i', scInputUrl,
+            '-i', 'pipe:0',
             '-vn',
             '-c:a', 'libmp3lame',
             '-b:a', '320k',
             '-f', 'mp3',
             'pipe:1'
           ]);
+          ffmpeg.stdin.on('error', () => {});
+          let aborted = false;
+          cancelScFeed = () => { aborted = true; };
+
+          (async () => {
+            try {
+              if (scDownload?.progUrl && !scDownload.progUrl.includes('.m3u8')) {
+                const pRes = await fetch(scDownload.progUrl, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(15000) });
+                if (!pRes.ok || !pRes.body) throw new Error('SC progressive HTTP ' + pRes.status);
+                const rdr = pRes.body.getReader();
+                while (!aborted) {
+                  const { done, value } = await rdr.read();
+                  if (done) break;
+                  if (!ffmpeg.stdin.destroyed) ffmpeg.stdin.write(Buffer.from(value));
+                }
+              } else {
+                const m3u8Res = await fetch(scInputUrl, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(8000) });
+                if (!m3u8Res.ok) throw new Error('SC HLS HTTP ' + m3u8Res.status);
+                const m3u8 = await m3u8Res.text();
+                const segUrls = [];
+                const mapMatch = m3u8.match(/#EXT-X-MAP:URI="([^"]+)"/);
+                if (mapMatch && mapMatch[1]) {
+                  segUrls.push(new URL(mapMatch[1], scInputUrl).href);
+                }
+                for (const line of m3u8.split(/\r?\n/)) {
+                  const trimmed = line.trim();
+                  if (trimmed && !trimmed.startsWith('#')) {
+                    segUrls.push(new URL(trimmed, scInputUrl).href);
+                  }
+                }
+                if (segUrls.length === 0) throw new Error('Playlist HLS vacío');
+                for (const segUrl of segUrls) {
+                  if (aborted || ffmpeg.stdin.destroyed) break;
+                  const sRes = await fetch(segUrl, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(10000) });
+                  if (!sRes.ok) continue;
+                  const buf = Buffer.from(await sRes.arrayBuffer());
+                  if (!aborted && !ffmpeg.stdin.destroyed) {
+                    const ok = ffmpeg.stdin.write(buf);
+                    if (!ok) await new Promise(r => ffmpeg.stdin.once('drain', r));
+                  }
+                }
+              }
+              if (!ffmpeg.stdin.destroyed) ffmpeg.stdin.end();
+            } catch (scErr) {
+              console.error('[Native MP3 Engine SC]', scErr.message);
+              try { if (!ffmpeg.stdin.destroyed) ffmpeg.stdin.end(); } catch (_) {}
+            }
+          })();
         } else {
           console.log(`[Native MP3 Engine] Extrayendo y transmitiendo audio MP3 320 kbps desde YouTube para "${safeFilename}" (${targetVideoId})...`);
           try {
@@ -3310,6 +3359,7 @@ function stripOldId3(mp3Buffer) {
         });
 
         req.on('close', () => {
+          try { if (cancelScFeed) cancelScFeed(); } catch (_) {}
           try { if (audioStream && typeof audioStream.destroy === 'function') audioStream.destroy(); } catch (_) {}
           try { ffmpeg.kill('SIGKILL'); } catch (_) {}
         });

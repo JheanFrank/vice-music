@@ -446,6 +446,7 @@ const amCoverStage = document.querySelector('.am-cover-stage');
 const amCoverCard = document.getElementById('amCoverCard');
 const amCoverImg = document.getElementById('amCoverImg');
 const amMotionVideo = document.getElementById('amMotionVideo');
+const amBgStage = document.getElementById('amBgStage');
 const amAmbientMotionVideo = document.getElementById('amAmbientMotionVideo');
 const amHeroMotionVideo = document.getElementById('amHeroMotionVideo');
 const amCoverGlow = document.getElementById('amCoverGlow');
@@ -455,8 +456,123 @@ const motionArtworkClientCache = new Map();
 const lyricsMemoryCache = new Map();
 let motionRequestId = 0;
 let lyricsRequestId = 0;
+let edgeSampleTimer = null;
+let edgeSampleCanvas = null;
+let edgeSampleCtx = null;
+let lastEdgeRgb = null;
 const SC_CACHE_TTL_MS = 40 * 60 * 1000;
 const isPortraitMotionViewport = () => window.matchMedia('(max-width: 768px), (max-aspect-ratio: 1/1)').matches;
+
+function avgStripRgb(data, w, x0, y0, x1, y1) {
+  let r = 0, g = 0, b = 0, count = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const idx = (y * w + x) * 4;
+      if (data[idx + 3] < 20) continue;
+      r += data[idx];
+      g += data[idx + 1];
+      b += data[idx + 2];
+      count++;
+    }
+  }
+  if (!count) return null;
+  return [r / count, g / count, b / count];
+}
+
+function blendRgb(prev, next, factor = 0.65) {
+  if (!prev) return next;
+  return [
+    prev[0] + (next[0] - prev[0]) * factor,
+    prev[1] + (next[1] - prev[1]) * factor,
+    prev[2] + (next[2] - prev[2]) * factor
+  ];
+}
+
+function rgbStr(rgb) {
+  return `rgb(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])})`;
+}
+
+function applyEdgeGradient(topRgb, bottomRgb, leftRgb, rightRgb, midRgb) {
+  if (!amBgStage) return;
+  const portrait = isPortraitMotionViewport();
+  const grad = portrait
+    ? `linear-gradient(180deg, ${rgbStr(topRgb)} 0%, ${rgbStr(topRgb)} 34%, ${rgbStr(midRgb)} 52%, ${rgbStr(bottomRgb)} 70%, ${rgbStr(bottomRgb)} 100%)`
+    : `linear-gradient(90deg, ${rgbStr(leftRgb)} 0%, ${rgbStr(leftRgb)} 26%, ${rgbStr(midRgb)} 50%, ${rgbStr(rightRgb)} 74%, ${rgbStr(rightRgb)} 100%)`;
+  amBgStage.style.setProperty('--am-edge-grad', grad);
+  if (appleMusicModal) appleMusicModal.classList.add('has-edge-color');
+}
+
+function sampleEdgeColorsFromMedia(mediaEl, smooth = false) {
+  if (!mediaEl || !amBgStage) return false;
+  const isVideo = mediaEl.tagName === 'VIDEO';
+  const mw = isVideo ? mediaEl.videoWidth : mediaEl.naturalWidth;
+  const mh = isVideo ? mediaEl.videoHeight : mediaEl.naturalHeight;
+  if (!mw || !mh) return false;
+  if (isVideo && mediaEl.readyState < 2) return false;
+  try {
+    if (!edgeSampleCanvas) {
+      edgeSampleCanvas = document.createElement('canvas');
+      edgeSampleCanvas.width = 40;
+      edgeSampleCanvas.height = 40;
+      edgeSampleCtx = edgeSampleCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    if (!edgeSampleCtx) return false;
+    const S = 40;
+    edgeSampleCtx.drawImage(mediaEl, 0, 0, S, S);
+    const pixels = edgeSampleCtx.getImageData(0, 0, S, S).data;
+    const rawTop = avgStripRgb(pixels, S, 2, 0, S - 2, 3);
+    const rawBottom = avgStripRgb(pixels, S, 2, S - 3, S - 2, S);
+    const rawLeft = avgStripRgb(pixels, S, 0, 2, 3, S - 2);
+    const rawRight = avgStripRgb(pixels, S, S - 3, 2, S, S - 2);
+    if (!rawTop || !rawBottom || !rawLeft || !rawRight) return false;
+    const rawMid = [
+      (rawTop[0] + rawBottom[0] + rawLeft[0] + rawRight[0]) / 4,
+      (rawTop[1] + rawBottom[1] + rawLeft[1] + rawRight[1]) / 4,
+      (rawTop[2] + rawBottom[2] + rawLeft[2] + rawRight[2]) / 4
+    ];
+    const f = smooth ? 0.45 : 1;
+    const top = blendRgb(lastEdgeRgb?.top, rawTop, f);
+    const bottom = blendRgb(lastEdgeRgb?.bottom, rawBottom, f);
+    const left = blendRgb(lastEdgeRgb?.left, rawLeft, f);
+    const right = blendRgb(lastEdgeRgb?.right, rawRight, f);
+    const mid = blendRgb(lastEdgeRgb?.mid, rawMid, f);
+    lastEdgeRgb = { top, bottom, left, right, mid };
+    applyEdgeGradient(top, bottom, left, right, mid);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function sampleEdgeColorsFromCoverUrl(url) {
+  if (!url || !/^https?:\/\//i.test(url)) return;
+  const expectedTrack = appleMusicState.trackKey;
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    if (appleMusicState.trackKey !== expectedTrack) return;
+    if (!lastEdgeRgb) sampleEdgeColorsFromMedia(img, false);
+  };
+  img.src = url;
+}
+
+function stopEdgeColorLoop() {
+  if (edgeSampleTimer) {
+    clearInterval(edgeSampleTimer);
+    edgeSampleTimer = null;
+  }
+}
+
+function startEdgeColorLoop() {
+  stopEdgeColorLoop();
+  edgeSampleTimer = setInterval(() => {
+    if (!appleMusicState.isOpen || document.hidden || !state.isPlaying) return;
+    if (!appleMusicModal || !appleMusicModal.classList.contains('has-motion-fullscreen')) return;
+    if (amHeroMotionVideo && !amHeroMotionVideo.classList.contains('hidden')) {
+      sampleEdgeColorsFromMedia(amHeroMotionVideo, true);
+    }
+  }, 900);
+}
 
 function destroyMotionSlot(slotKey, videoEl) {
   if (motionHlsMap.has(slotKey)) {
@@ -515,7 +631,13 @@ function attachMotionStreamToVideo(videoEl, videoUrl, slotKey, autoPlay = true, 
 }
 
 function resetMotionArtworkUI() {
-  if (appleMusicModal) appleMusicModal.classList.remove('has-motion-fullscreen');
+  stopEdgeColorLoop();
+  lastEdgeRgb = null;
+  if (amBgStage) amBgStage.style.removeProperty('--am-edge-grad');
+  if (appleMusicModal) {
+    appleMusicModal.classList.remove('has-motion-fullscreen');
+    appleMusicModal.classList.remove('has-edge-color');
+  }
   if (hlsMotion) {
     try { hlsMotion.destroy(); } catch (_) {}
     hlsMotion = null;
@@ -547,6 +669,12 @@ function applyMotionStreamsForViewport(motionData, expectedReqId = null) {
   const chosenUrl = portrait
     ? (motionData.tallVideoUrl || motionData.videoUrl)
     : (motionData.squareVideoUrl || motionData.videoUrl);
+  // Si ya tenemos colores muestreados, re-orientar inmediatamente el gradiente al rotar/redimensionar
+  if (lastEdgeRgb) {
+    applyEdgeGradient(lastEdgeRgb.top, lastEdgeRgb.bottom, lastEdgeRgb.left, lastEdgeRgb.right, lastEdgeRgb.mid);
+  } else if (amCoverImg && amCoverImg.src) {
+    sampleEdgeColorsFromCoverUrl(amCoverImg.src);
+  }
   // En modo pantalla completa .am-cover-stage permanece visible con portada HD hasta que el PRIMER frame de video esté decodificado
   if (hlsMotion) {
     try { hlsMotion.destroy(); } catch (_) {}
@@ -562,8 +690,16 @@ function applyMotionStreamsForViewport(motionData, expectedReqId = null) {
   }
   const revealFullscreen = () => {
     if (expectedReqId !== null && expectedReqId !== motionRequestId) return;
+    if (amHeroMotionVideo) sampleEdgeColorsFromMedia(amHeroMotionVideo, false);
     if (appleMusicModal) appleMusicModal.classList.add('has-motion-fullscreen');
     if (amCoverImg) amCoverImg.style.opacity = '0';
+    startEdgeColorLoop();
+    setTimeout(() => {
+      if (expectedReqId !== null && expectedReqId !== motionRequestId) return;
+      if (amHeroMotionVideo && !amHeroMotionVideo.classList.contains('hidden')) {
+        sampleEdgeColorsFromMedia(amHeroMotionVideo, false);
+      }
+    }, 220);
     // Cargar fondo difuminado de baja resolución recién cuando el video principal ya está decodificado (arranque 2x más rápido!)
     if (amAmbientMotionVideo) {
       attachMotionStreamToVideo(amAmbientMotionVideo, chosenUrl, 'amAmbient', state.isPlaying, { lowRes: true });

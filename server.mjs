@@ -1856,7 +1856,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.9.0', status: 'online', engine: 'Vice Music 3D Coverflow + Official Verified Audio + Live Country Charts + Working VIP Downloads' }));
+      return res.end(JSON.stringify({ version: '8.9.1', status: 'online', engine: 'Vice Music 3D Coverflow + iOS Safe Headings + Verified SC MP3 Export + Reliable Crossfade' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT
@@ -3151,29 +3151,35 @@ function stripOldId3(mp3Buffer) {
             }
           } catch (_) {}
         }
+        // Verificar primero si existe fuente oficial verificada en SoundCloud (no afectada por bloqueo anti-bot de YouTube en nube)
+        const durationVal = Number(reqUrl.searchParams.get('duration') || 0);
+        const scDownload = await resolveOfficialSoundCloud(artist, title || q, durationVal).catch(() => null);
+        const scInputUrl = scDownload?.progUrl || scDownload?.hlsUrl || null;
+
         let targetVideoId = (videoIdParam && videoIdParam.length === 11) ? videoIdParam : null;
         let altVideoIds = [];
 
-        // Resolver con filtros oficiales estrictos y obtener alternativas para tolerancia anti-bot
-        try {
-          const durationVal = Number(reqUrl.searchParams.get('duration') || 0);
-          const resolved = await resolveFullAudio(artist, title || q, durationVal);
-          if (resolved && resolved.selected) {
-            if (!targetVideoId) {
-              targetVideoId = resolved.selected.id;
+        if (!scInputUrl) {
+          // Resolver con filtros oficiales estrictos y obtener alternativas para tolerancia anti-bot
+          try {
+            const resolved = await resolveFullAudio(artist, title || q, durationVal);
+            if (resolved && resolved.selected) {
+              if (!targetVideoId) {
+                targetVideoId = resolved.selected.id;
+              }
+              altVideoIds = (resolved.alternatives || []).filter(id => id !== targetVideoId);
             }
-            altVideoIds = (resolved.alternatives || []).filter(id => id !== targetVideoId);
+          } catch (resErr) {
+            console.warn('[Native MP3 Engine] Error en resolveFullAudio:', resErr.message);
           }
-        } catch (resErr) {
-          console.warn('[Native MP3 Engine] Error en resolveFullAudio:', resErr.message);
+
+          if (!targetVideoId) {
+            res.writeHead(404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+            return res.end(JSON.stringify({ error: 'No se encontró fuente oficial para descargar esta canción.' }));
+          }
         }
 
-        if (!targetVideoId) {
-          res.writeHead(404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-          return res.end(JSON.stringify({ error: 'No se encontró el video en YouTube' }));
-        }
-
-        console.log(`[Native MP3 Engine] Generando MP3 320 kbps para "${safeFilename}" (${targetVideoId}, alts: ${altVideoIds.join(', ') || 'ninguna'})...`);
+        console.log(`[Native MP3 Engine] Generando MP3 320 kbps para "${safeFilename}" (${scInputUrl ? 'SoundCloud oficial verificado' : targetVideoId})...`);
 
         // Descarga de carátula oficial 1000x1000 en paralelo
         let coverBuf = null;
@@ -3209,22 +3215,43 @@ function stripOldId3(mp3Buffer) {
           imageBuffer: coverBuf
         });
 
-        console.log(`[Native MP3 Engine] Extrayendo y transmitiendo audio MP3 320 kbps para "${safeFilename}" (${targetVideoId})...`);
+        let audioStream = null;
+        let ffmpeg = null;
+        if (scInputUrl) {
+          ffmpeg = spawn(ffmpegPath, [
+            '-i', scInputUrl,
+            '-vn',
+            '-c:a', 'libmp3lame',
+            '-b:a', '320k',
+            '-f', 'mp3',
+            'pipe:1'
+          ]);
+        } else {
+          console.log(`[Native MP3 Engine] Extrayendo y transmitiendo audio MP3 320 kbps desde YouTube para "${safeFilename}" (${targetVideoId})...`);
+          try {
+            audioStream = await getAudioStreamForVideo(targetVideoId, altVideoIds);
+          } catch (ytErr) {
+            const msg = String(ytErr?.message || '');
+            const isBotBlock = /confirm you.re not a bot|LOGIN_REQUIRED|Sign in/i.test(msg);
+            res.writeHead(isBotBlock ? 503 : 500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+            return res.end(JSON.stringify({
+              error: isBotBlock
+                ? 'YouTube bloqueó la extracción desde el servidor en la nube para esta canción. Actualmente solo se pueden descargar pistas con fuente oficial directa verificada en SoundCloud (ej: "No Te Hagas").'
+                : ('Error al obtener audio: ' + msg)
+            }));
+          }
 
-        let audioStream = await getAudioStreamForVideo(targetVideoId, altVideoIds);
-
-        const ffmpeg = spawn(ffmpegPath, [
-          '-i', 'pipe:0',
-          '-vn',
-          '-c:a', 'libmp3lame',
-          '-b:a', '320k',
-          '-f', 'mp3',
-          'pipe:1'
-        ]);
-
-        ffmpeg.stdin.on('error', () => {}); // Prevenir crash por EPIPE
-
-        audioStream.pipe(ffmpeg.stdin);
+          ffmpeg = spawn(ffmpegPath, [
+            '-i', 'pipe:0',
+            '-vn',
+            '-c:a', 'libmp3lame',
+            '-b:a', '320k',
+            '-f', 'mp3',
+            'pipe:1'
+          ]);
+          ffmpeg.stdin.on('error', () => {});
+          audioStream.pipe(ffmpeg.stdin);
+        }
 
         let headersSent = false;
 
@@ -3237,15 +3264,9 @@ function stripOldId3(mp3Buffer) {
               'Cache-Control': 'no-cache, no-store, must-revalidate',
               'Access-Control-Allow-Origin': '*'
             });
-            // Escribir cabecera ID3v2.3 con carátula oficial al principio del archivo
             res.write(tag);
           }
           res.write(chunk);
-        });
-
-        req.on('close', () => {
-          try { ffmpeg.kill('SIGKILL'); } catch (_) {}
-          try { if (audioStream && typeof audioStream.destroy === 'function') audioStream.destroy(); } catch (_) {}
         });
 
         ffmpeg.stdout.on('end', () => {
@@ -3259,16 +3280,24 @@ function stripOldId3(mp3Buffer) {
           }
         });
 
-        audioStream.on('error', (aErr) => {
-          console.error('[Native MP3 Engine] Error en stream de audio:', aErr.message);
-          try { ffmpeg.kill('SIGKILL'); } catch (_) {}
-          if (!headersSent) {
-            res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-            res.end(JSON.stringify({ error: 'Error al obtener audio: ' + aErr.message }));
-          } else {
-            res.end();
-          }
-        });
+        if (audioStream) {
+          audioStream.on('error', (aErr) => {
+            console.error('[Native MP3 Engine] Error en stream de audio:', aErr.message);
+            try { ffmpeg.kill('SIGKILL'); } catch (_) {}
+            if (!headersSent) {
+              const msg = String(aErr?.message || '');
+              const isBotBlock = /confirm you.re not a bot|LOGIN_REQUIRED|Sign in/i.test(msg);
+              res.writeHead(isBotBlock ? 503 : 500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+              res.end(JSON.stringify({
+                error: isBotBlock
+                  ? 'YouTube bloqueó la extracción desde el servidor en la nube para esta canción. Actualmente solo se pueden descargar pistas con fuente oficial directa verificada en SoundCloud.'
+                  : ('Error al obtener audio: ' + msg)
+              }));
+            } else {
+              res.end();
+            }
+          });
+        }
 
         ffmpeg.on('error', (fErr) => {
           console.error('[Native MP3 Engine] Error en FFmpeg:', fErr.message);
@@ -3281,10 +3310,8 @@ function stripOldId3(mp3Buffer) {
         });
 
         req.on('close', () => {
-          try {
-            audioStream.destroy();
-            ffmpeg.kill('SIGKILL');
-          } catch (_) {}
+          try { if (audioStream && typeof audioStream.destroy === 'function') audioStream.destroy(); } catch (_) {}
+          try { ffmpeg.kill('SIGKILL'); } catch (_) {}
         });
 
         return;

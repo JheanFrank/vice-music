@@ -4684,8 +4684,8 @@ function checkAndTriggerCrossfade() {
   if (!dur || dur <= 16) return;
   const remaining = dur - cur;
 
-  // 1. Pre-cargar siguiente canción cuando falten <= 16s
-  if (remaining <= 16 && remaining > 1 && !state.isPreloadingNext && !state.nextQueuedTrack) {
+  // 1. Pre-cargar siguiente canción cuando falten <= 18s (margen para iframe dual y HLS)
+  if (remaining <= 18 && remaining > 1 && !state.isPreloadingNext && !state.nextQueuedTrack) {
     const upcoming = getUpcomingTrack();
     if (upcoming) {
       state.isPreloadingNext = true;
@@ -4763,7 +4763,7 @@ function checkAndTriggerCrossfade() {
       start10sCrossfade();
     }
   } else if (state.nextQueuedMode === 'yt_dual') {
-    if (remaining <= triggerAt && remaining > 1.2 && ytFadePlayer && ytFadeReady) {
+    if (remaining <= Math.min(11, triggerAt + 1) && remaining > 1.2 && ytFadePlayer && ytFadeReady) {
       startDualYtCrossfade();
     }
   } else if (state.nextQueuedMode === 'yt_fade') {
@@ -4797,6 +4797,12 @@ function startSoftFadeTransition(remainingSec) {
       crossfadeInterval = null;
       const target = nextTrack;
       const wasQueueFirst = state.queue && state.queue[0] === target;
+      // Pausar la pista saliente ANTES de restaurar volumen para evitar golpe de volumen al final
+      if (isYt) {
+        try { ytPlayer.pauseVideo(); } catch (_) {}
+      } else if (state.activeAudio) {
+        try { state.activeAudio.pause(); } catch (_) {}
+      }
       cancelCrossfade();
       if (wasQueueFirst) {
         state.queue.shift();
@@ -4858,7 +4864,7 @@ function startDualYtCrossfade() {
           completeCrossfade();
         }
       }, 100);
-    } else if (waited >= 1800) {
+    } else if (waited >= 3600) {
       clearInterval(waitStart);
       try { inYt.pauseVideo(); } catch (_) {}
       state.isCrossfading = false;

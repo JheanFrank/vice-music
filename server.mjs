@@ -261,7 +261,18 @@ async function fetchYtIosAudioUrl(videoId) {
 const RESOLVED_AUDIO_CACHE = new Map();
 const EMBED_CHECK_CACHE = new Map();
 const SC_AUDIO_CACHE = new Map(); // cacheKey -> { data, ts }
+const INFLIGHT_SC_MAP = new Map();
+const INFLIGHT_FULLAUDIO_MAP = new Map();
+const INFLIGHT_MOTION_MAP = new Map();
 let scClientIdCache = { id: null, ts: 0 };
+
+function setBoundedCache(map, key, val, maxSize = 450) {
+  if (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, val);
+}
 
 async function getScClientId(forceRefresh = false) {
   if (!forceRefresh && scClientIdCache.id && (Date.now() - scClientIdCache.ts < 30 * 60 * 1000)) {
@@ -303,7 +314,11 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
   if (cached && (Date.now() - cached.ts < 25 * 60 * 1000)) {
     return cached.data;
   }
+  if (INFLIGHT_SC_MAP.has(cacheKey)) {
+    return INFLIGHT_SC_MAP.get(cacheKey);
+  }
 
+  const work = (async () => {
   try {
     // Si no tenemos duración real (>30 y !=180), consultar Deezer brevemente para exigir match al segundo
     if (!targetDur || targetDur <= 30 || targetDur === 180) {
@@ -409,7 +424,7 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
     }
 
     if (!bestCandidate) {
-      SC_AUDIO_CACHE.set(cacheKey, { data: null, ts: Date.now() });
+      setBoundedCache(SC_AUDIO_CACHE, cacheKey, { data: null, ts: Date.now() }, 450);
       return null;
     }
 
@@ -427,10 +442,18 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
       verified: !!bestCandidate.c.user?.verified
     } : null;
 
-    SC_AUDIO_CACHE.set(cacheKey, { data: result, ts: Date.now() });
+    setBoundedCache(SC_AUDIO_CACHE, cacheKey, { data: result, ts: Date.now() }, 450);
     return result;
   } catch (_) {
     return null;
+  }
+  })();
+
+  INFLIGHT_SC_MAP.set(cacheKey, work);
+  try {
+    return await work;
+  } finally {
+    INFLIGHT_SC_MAP.delete(cacheKey);
   }
 }
 
@@ -461,9 +484,14 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
   const durNum = Math.round(Number(durationParam) || 0);
   const cacheKey = `${normalizeStr(cleanArtist)}:::${normalizeStr(cleanTitle)}:::${durNum}`;
 
-  if (RESOLVED_AUDIO_CACHE.has(cacheKey)) {
-    return RESOLVED_AUDIO_CACHE.get(cacheKey);
+  const resolutionResultCacheEntry = RESOLVED_AUDIO_CACHE.get(cacheKey);
+  if (resolutionResultCacheEntry) {
+    return resolutionResultCacheEntry;
   }
+  if (INFLIGHT_FULLAUDIO_MAP.has(cacheKey)) {
+    return INFLIGHT_FULLAUDIO_MAP.get(cacheKey);
+  }
+  const ytWork = (async () => {
   const isRemixRequest = /remix|rmx/i.test(`${title} ${artist}`);
   const userWantsFemale = /female|mujer|femenin/i.test(`${title} ${artist}`);
   const userWantsLive = /en vivo|live|concierto|en directo/i.test(`${title} ${artist}`);
@@ -946,20 +974,20 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
     }
   }
 
-  // Filtrar en paralelo hasta 26 mejores candidatos para garantizar que NO tengan bloqueo Error 150 de incrustación
-  const rankedList = (scored.length > 0 ? scored : fallbackScored).slice(0, 26);
+  // Filtrar en paralelo top 8 mejores candidatos primero (respuesta rápida), y expandir hasta 20 si ninguno es incrustable
+  const rankedList = (scored.length > 0 ? scored : fallbackScored).slice(0, 20);
   if (selected && !rankedList.some(c => c.id === selected.id)) {
     rankedList.unshift(selected);
   }
   if (rankedList.length > 0) {
     try {
-      const batch1 = rankedList.slice(0, 14);
+      const batch1 = rankedList.slice(0, 8);
       let embedResults = await Promise.all(
         batch1.map(async (c) => ({ c, ok: await isVideoEmbeddable(c.id) }))
       );
       let confirmedPlayable = embedResults.filter(r => r.ok === true).map(r => r.c);
-      if (confirmedPlayable.length === 0 && rankedList.length > 14) {
-        const batch2 = rankedList.slice(14, 26);
+      if (confirmedPlayable.length === 0 && rankedList.length > 8) {
+        const batch2 = rankedList.slice(8, 20);
         const res2 = await Promise.all(
           batch2.map(async (c) => ({ c, ok: await isVideoEmbeddable(c.id) }))
         );
@@ -981,9 +1009,16 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
 
   const resolutionResult = { selected, alternatives, scored, resolvedArtist };
   if (selected && selected.id) {
-    RESOLVED_AUDIO_CACHE.set(cacheKey, resolutionResult);
+    setBoundedCache(RESOLVED_AUDIO_CACHE, cacheKey, resolutionResult, 450);
   }
   return resolutionResult;
+  })();
+  INFLIGHT_FULLAUDIO_MAP.set(cacheKey, ytWork);
+  try {
+    return await ytWork;
+  } finally {
+    INFLIGHT_FULLAUDIO_MAP.delete(cacheKey);
+  }
 }
 
 async function getAudioStreamForVideo(videoId, altIds = []) {
@@ -1752,7 +1787,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.6.0', status: 'online', engine: 'Vice Music 3D Coverflow + PC & Mobile Fullscreen Motion + iOS AudioSession Playback' }));
+      return res.end(JSON.stringify({ version: '8.7.0', status: 'online', engine: 'Vice Music 3D Coverflow + Uncropped Motion + PC Hover Cinema + Fast Hi-Fi Sync' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT
@@ -2220,6 +2255,10 @@ const server = http.createServer(async (req, res) => {
         };
 
         motionArtworkCache.set(cacheKey, result);
+        if (motionArtworkCache.size > 450) {
+          const oldest = motionArtworkCache.keys().next().value;
+          if (oldest !== undefined) motionArtworkCache.delete(oldest);
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify(result));
       } catch (err) {
@@ -2793,6 +2832,7 @@ const server = http.createServer(async (req, res) => {
       const artistParam = (reqUrl.searchParams.get('artist') || '').trim();
       const titleParam = (reqUrl.searchParams.get('title') || '').trim();
       const rawDurParam = (reqUrl.searchParams.get('duration') || '').trim();
+      const videoOnly = reqUrl.searchParams.get('videoOnly') === '1';
       const durationParam = parseDurationSec(rawDurParam) || parseInt(rawDurParam, 10) || 0;
 
       if (!q && !titleParam) {
@@ -2801,28 +2841,47 @@ const server = http.createServer(async (req, res) => {
       }
 
       try {
-        const [{ selected, alternatives, resolvedArtist }, scAudio] = await Promise.all([
-          resolveFullAudio(artistParam, titleParam || q, durationParam),
-          resolveOfficialSoundCloud(artistParam, titleParam || q, durationParam).catch(() => null)
-        ]);
+        const targetTitle = titleParam || q;
+        const streamLiveAvailable = !(ytIosEnvHealth.ok === false && (Date.now() - ytIosEnvHealth.checkedAt < 10 * 60 * 1000));
 
-        if (selected || scAudio) {
-          if (scAudio) {
-            console.log(`[FullAudio Hi-Fi SC] "${titleParam || q}" (${scAudio.duration}s) por ${scAudio.uploader}`);
-          }
-          if (selected) {
-            console.log(`[FullAudio] Seleccionado [Score: ${selected.score}] [${selected.id}] "${selected.title}" (${selected.durStr || 'N/A'}) - Canal: ${selected.channel}`);
-          }
-          const streamLiveAvailable = !(ytIosEnvHealth.ok === false && (Date.now() - ytIosEnvHealth.checkedAt < 10 * 60 * 1000));
+        // Iniciar ambas resoluciones en paralelo; si SoundCloud Hi-Fi responde primero, contestar en <500ms sin bloquear en YouTube
+        const ytPromise = resolveFullAudio(artistParam, targetTitle, durationParam);
+        ytPromise.catch(() => null);
+        const scAudio = videoOnly ? null : await resolveOfficialSoundCloud(artistParam, targetTitle, durationParam).catch(() => null);
+
+        if (scAudio) {
+          // Verificar si YouTube ya está en caché local (0ms extra) sin bloquear si aún sigue resolviendo
+          const cleanArtKey = (artistParam || '').replace(/\s*[\(\[].*?[\)\]]/gi, '').trim();
+          const cleanTitKey = targetTitle.replace(/\s*[\(\[].*?[\)\]]/gi, '').trim();
+          const ytCacheKey = `${normalizeStr(cleanArtKey)}:::${normalizeStr(cleanTitKey)}:::${Math.round(Number(durationParam) || 0)}`;
+          const cachedYt = RESOLVED_AUDIO_CACHE.get(ytCacheKey) || null;
+          const sel = cachedYt?.selected || null;
+          console.log(`[FullAudio Fast Hi-Fi SC] "${targetTitle}" (${scAudio.duration}s) por ${scAudio.uploader}`);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({
-            videoId: selected ? selected.id : null,
-            videoTitle: selected ? selected.title : (scAudio ? scAudio.title : titleParam),
-            duration: scAudio ? scAudio.duration : (selected && selected.durSec ? selected.durSec : durationParam),
-            tier: scAudio ? 'hifi_native_audio' : (selected && selected.score >= 200 ? 'audio_oficial' : (selected && selected.score >= 100 ? 'letra_lyrics' : 'video_oficial')),
+            videoId: sel ? sel.id : null,
+            videoTitle: sel ? sel.title : scAudio.title,
+            duration: scAudio.duration,
+            tier: 'hifi_native_audio',
+            resolvedArtist: cachedYt?.resolvedArtist || artistParam,
+            alternatives: sel ? (cachedYt.alternatives || []).filter(id => id !== sel.id).slice(0, 4) : [],
+            scAudio,
+            streamLiveAvailable
+          }));
+        }
+
+        const { selected, alternatives, resolvedArtist } = await ytPromise;
+        if (selected) {
+          console.log(`[FullAudio] Seleccionado [Score: ${selected.score}] [${selected.id}] "${selected.title}" (${selected.durStr || 'N/A'}) - Canal: ${selected.channel}`);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({
+            videoId: selected.id,
+            videoTitle: selected.title,
+            duration: selected.durSec ? selected.durSec : durationParam,
+            tier: selected.score >= 200 ? 'audio_oficial' : (selected.score >= 100 ? 'letra_lyrics' : 'video_oficial'),
             resolvedArtist: resolvedArtist || artistParam,
-            alternatives: selected ? alternatives.filter(id => id !== selected.id).slice(0, 4) : [],
-            scAudio: scAudio || null,
+            alternatives: alternatives.filter(id => id !== selected.id).slice(0, 4),
+            scAudio: null,
             streamLiveAvailable
           }));
         }

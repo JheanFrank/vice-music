@@ -3273,11 +3273,16 @@ body {
 .apple-music-modal {
   position: fixed;
   inset: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
   z-index: 999999;
   display: flex;
   flex-direction: column;
   background: #080311;
   overflow: hidden;
+  overscroll-behavior: none;
   animation: amModalOpen 0.38s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -3328,9 +3333,12 @@ body {
   width: 100%;
   max-width: 780px;
   height: 100%;
+  max-height: 100%;
   margin: 0 auto;
-  padding: 1.5rem 2rem 2.2rem;
+  padding: calc(1rem + env(safe-area-inset-top, 0px)) 1.5rem calc(1.4rem + env(safe-area-inset-bottom, 0px));
   justify-content: space-between;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 /* Barra Superior Apple Music */
@@ -4034,7 +4042,7 @@ body {
 
 @media (max-width: 768px) {
   .am-container {
-    padding: 1rem 1.2rem;
+    padding: calc(0.85rem + env(safe-area-inset-top, 0px)) 1rem calc(0.95rem + env(safe-area-inset-bottom, 0px));
   }
   .am-cover-stage {
     width: min(320px, 84vw);
@@ -6809,9 +6817,9 @@ body {
   transition: opacity 0.35s ease, filter 0.35s ease;
 }
 
-/* Modo Video Apple Music:
-   - En Móvil / Vertical: full-screen edge-to-edge inmersivo sin recortes
-   - En PC / Horizontal: también grande a pantalla completa (alto 100vh completo) sobre aurora difuminada del mismo video, sin cortar cabezas */
+/* Modo Video Apple Music (v8.7.0):
+   - En Móvil / Vertical (con o sin barras de navegación): el video vertical SIEMPRE se ve COMPLETO sin recortar lados (object-fit: contain) sobre su propio fondo animado difuminado, sin scrollbar.
+   - En PC / Horizontal: video grande a altura completa (100dvh) sin recortes, ocultando TODO el UI salvo el video y mostrándolo suavemente apenas entra el cursor (y ocultándolo apenas sale). */
 .am-hero-motion {
   display: none;
   position: absolute;
@@ -6824,23 +6832,34 @@ body {
   pointer-events: none;
 }
 
+.am-top-bar,
+.am-track-info,
+.am-controls-footer,
+.am-glass-overlay {
+  transition: opacity 0.28s ease;
+}
+
 .apple-music-modal.has-motion-fullscreen .am-ambient-motion {
-  inset: -6%;
-  width: 112%;
-  height: 112%;
+  inset: -8%;
+  width: 116%;
+  height: 116%;
   object-fit: cover;
-  filter: blur(42px) brightness(0.6) saturate(1.28);
-  opacity: 0.95;
+  filter: blur(44px) brightness(0.58) saturate(1.28);
+  opacity: 0.96;
+}
+
+.apple-music-modal.has-motion-fullscreen .am-hero-motion:not(.hidden) {
+  display: block;
 }
 
 .apple-music-modal.has-motion-fullscreen .am-glass-overlay {
   background: linear-gradient(
     180deg,
-    rgba(6, 3, 14, 0.28) 0%,
-    rgba(6, 3, 14, 0.03) 24%,
-    rgba(6, 3, 14, 0.08) 54%,
-    rgba(6, 3, 14, 0.72) 76%,
-    rgba(6, 3, 14, 0.94) 100%
+    rgba(6, 3, 14, 0.22) 0%,
+    rgba(6, 3, 14, 0.0) 18%,
+    rgba(6, 3, 14, 0.0) 60%,
+    rgba(6, 3, 14, 0.62) 80%,
+    rgba(6, 3, 14, 0.92) 100%
   ) !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
@@ -6848,11 +6867,11 @@ body {
 
 .apple-music-modal.has-motion-fullscreen .am-main-body {
   align-items: flex-end !important;
-  padding-bottom: 0.4rem !important;
+  padding-bottom: 0.35rem !important;
 }
 
 .apple-music-modal.has-motion-fullscreen .am-cover-section {
-  gap: 0.45rem !important;
+  gap: 0.4rem !important;
 }
 
 .apple-music-modal.has-motion-fullscreen .am-cover-stage,
@@ -6870,26 +6889,44 @@ body {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
 }
 
-@media (min-width: 769px) {
+@media (min-width: 769px) and (min-aspect-ratio: 1001/1000) {
   .apple-music-modal.has-motion-fullscreen .am-hero-motion:not(.hidden) {
-    display: block;
-    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.75) 8%, #000 18%, #000 82%, rgba(0, 0, 0, 0.75) 92%, transparent 100%);
-    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.75) 8%, #000 18%, #000 82%, rgba(0, 0, 0, 0.75) 92%, transparent 100%);
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.78) 6%, #000 14%, #000 86%, rgba(0, 0, 0, 0.78) 94%, transparent 100%);
+    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.78) 6%, #000 14%, #000 86%, rgba(0, 0, 0, 0.78) 94%, transparent 100%);
   }
 }
 
-@media (max-width: 768px), (max-aspect-ratio: 1/1) {
-  .apple-music-modal.has-motion-fullscreen .am-hero-motion {
-    display: none !important;
+/* PC: ocultar toda la interfaz sobre la carátula en video; aparece al entrar el cursor y se oculta apenas sale */
+@media (hover: hover) and (pointer: fine) {
+  .apple-music-modal.has-motion-fullscreen:not(.am-tab-lyrics-open):not(.am-menu-open):not(.am-pointer-inside) .am-top-bar,
+  .apple-music-modal.has-motion-fullscreen:not(.am-tab-lyrics-open):not(.am-menu-open):not(.am-pointer-inside) .am-track-info,
+  .apple-music-modal.has-motion-fullscreen:not(.am-tab-lyrics-open):not(.am-menu-open):not(.am-pointer-inside) .am-controls-footer,
+  .apple-music-modal.has-motion-fullscreen:not(.am-tab-lyrics-open):not(.am-menu-open):not(.am-pointer-inside) .am-glass-overlay {
+    opacity: 0 !important;
+    pointer-events: none !important;
   }
-  .apple-music-modal.has-motion-fullscreen .am-ambient-motion {
+}
+
+/* Móvil / vertical: SIEMPRE completo (con o sin barra de navegación de Brave/Safari) + fundido suave arriba/abajo */
+@media (max-width: 768px), (max-aspect-ratio: 1/1) {
+  .apple-music-modal.has-motion-fullscreen .am-hero-motion:not(.hidden) {
+    display: block !important;
     inset: 0 !important;
     width: 100% !important;
     height: 100% !important;
+    object-fit: contain !important;
+    object-position: center 44% !important;
+    -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 7%, #000 88%, transparent 100%);
+    mask-image: linear-gradient(180deg, transparent 0%, #000 7%, #000 88%, transparent 100%);
+  }
+  .apple-music-modal.has-motion-fullscreen .am-ambient-motion {
+    inset: -8% !important;
+    width: 116% !important;
+    height: 116% !important;
     object-fit: cover !important;
     object-position: center center !important;
-    filter: none !important;
-    opacity: 1 !important;
+    filter: blur(44px) brightness(0.58) saturate(1.28) !important;
+    opacity: 0.96 !important;
   }
 }
 

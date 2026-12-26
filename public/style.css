@@ -39,18 +39,16 @@ body {
   padding-bottom: 130px;
 }
 
-/* Fondo Sunset GTA VI & Siluetas */
+/* Fondo Sunset GTA VI & Siluetas (sin blur GPU full-screen: degradado suave nativo) */
 .vice-sunset-glow {
   position: fixed;
   top: -15vh;
-  left: 10vw;
-  width: 80vw;
-  height: 80vh;
-  background: radial-gradient(circle, rgba(255, 42, 133, 0.22) 0%, rgba(157, 0, 255, 0.15) 45%, rgba(0, 240, 255, 0.05) 75%, transparent 100%);
-  filter: blur(100px);
+  left: 5vw;
+  width: 90vw;
+  height: 85vh;
+  background: radial-gradient(ellipse at 50% 35%, rgba(255, 42, 133, 0.22) 0%, rgba(157, 0, 255, 0.14) 38%, rgba(0, 240, 255, 0.05) 62%, transparent 78%);
   pointer-events: none;
   z-index: 0;
-  transition: all 1s ease;
 }
 
 .palm-trees-silhouette {
@@ -3322,33 +3320,40 @@ body {
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* Fondo Aurora Dinámico Apple Music */
+/* Fondo Aurora Dinámico Apple Music (optimizado para GPU) */
 .am-ambient-bg {
   position: absolute;
-  inset: -20%;
-  background: radial-gradient(circle at 30% 30%, rgba(255, 42, 133, 0.45), transparent 50%),
-              radial-gradient(circle at 70% 60%, rgba(0, 240, 255, 0.35), transparent 55%),
-              radial-gradient(circle at 50% 80%, rgba(157, 0, 255, 0.45), transparent 50%),
-              radial-gradient(circle at 20% 70%, rgba(255, 184, 0, 0.25), transparent 45%);
-  filter: blur(85px);
-  opacity: 0.75;
-  animation: auroraMesh 16s ease-in-out infinite alternate;
+  inset: -16%;
+  background: radial-gradient(circle at 30% 30%, rgba(255, 42, 133, 0.42), transparent 52%),
+              radial-gradient(circle at 70% 60%, rgba(0, 240, 255, 0.32), transparent 55%),
+              radial-gradient(circle at 50% 80%, rgba(157, 0, 255, 0.42), transparent 52%),
+              radial-gradient(circle at 20% 70%, rgba(255, 184, 0, 0.22), transparent 48%);
+  filter: blur(48px);
+  opacity: 0.72;
+  animation: auroraMesh 20s ease-in-out infinite alternate;
+  will-change: transform;
+  transform: translateZ(0);
   pointer-events: none;
   z-index: 0;
 }
 
+.apple-music-modal.has-motion-fullscreen .am-ambient-bg {
+  display: none !important;
+  animation: none !important;
+}
+
 @keyframes auroraMesh {
   0% { transform: scale(1) rotate(0deg); }
-  50% { transform: scale(1.15) rotate(4deg) translate(-2%, 2%); }
-  100% { transform: scale(1.05) rotate(-3deg) translate(2%, -2%); }
+  50% { transform: scale(1.1) rotate(3deg) translate(-1.5%, 1.5%); }
+  100% { transform: scale(1.04) rotate(-2deg) translate(1.5%, -1.5%); }
 }
 
 .am-glass-overlay {
   position: absolute;
   inset: 0;
-  background: rgba(8, 3, 16, 0.55);
-  backdrop-filter: blur(28px);
-  -webkit-backdrop-filter: blur(28px);
+  background: rgba(8, 3, 16, 0.58);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   z-index: 1;
 }
 
@@ -3637,14 +3642,25 @@ body {
   font-family: var(--font-body), -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
   font-size: 0.82rem;
   font-weight: 600;
-  color: rgba(255, 255, 255, 0.58);
+  color: rgba(255, 255, 255, 0.62);
   letter-spacing: 0.6px;
   text-transform: uppercase;
-  margin: 0.2rem 0 0.2rem 0;
+  margin: 0.25rem 0 0.2rem 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 90%;
+  max-width: 92%;
+  padding: 0.16rem 0.6rem;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+
+.am-album:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 /* FOOTER CON CONTROLES INFERIORES */
@@ -4002,14 +4018,58 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 1rem;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.am-lyrics-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.am-lyrics-offset-group {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  padding: 0.12rem;
+  gap: 0.1rem;
+}
+
+.am-offset-btn,
+.am-offset-readout {
+  background: transparent;
+  border: none;
+  color: rgba(255, 255, 255, 0.88);
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 0.18rem 0.42rem;
+  border-radius: 999px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.am-offset-btn:hover,
+.am-offset-readout:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+.am-offset-readout {
+  color: var(--vice-cyan);
+  min-width: 2.6rem;
+  text-align: center;
 }
 
 .am-lyrics-header h3 {
   font-family: var(--font-display);
-  font-size: 0.85rem;
+  font-size: 0.82rem;
   font-weight: 800;
-  letter-spacing: 1.2px;
+  letter-spacing: 1.1px;
   color: var(--vice-cyan);
 }
 
@@ -4027,39 +4087,48 @@ body {
 .am-lyrics-scroll-container {
   flex: 1;
   overflow-y: auto;
-  padding: 2rem 1rem;
+  padding: 35% 1rem;
   display: flex;
   flex-direction: column;
-  gap: 1.4rem;
-  scroll-behavior: smooth;
-  mask-image: linear-gradient(to bottom, transparent, black 15%, black 85%, transparent);
-  -webkit-mask-image: linear-gradient(to bottom, transparent, black 15%, black 85%, transparent);
+  gap: 1.15rem;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  contain: layout style;
+  mask-image: linear-gradient(to bottom, transparent, black 14%, black 86%, transparent);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black 14%, black 86%, transparent);
 }
 
 .am-lyric-line {
   font-family: var(--font-display);
-  font-size: 1.6rem;
+  font-size: clamp(1.38rem, 2.7vw, 1.9rem);
   font-weight: 800;
-  line-height: 1.35;
-  color: rgba(255, 255, 255, 0.28);
-  padding: 0.4rem 0.8rem;
+  line-height: 1.3;
+  color: rgba(255, 255, 255, 0.85);
+  opacity: 0.3;
+  transform: scale(0.92);
+  transform-origin: left center;
+  padding: 0.28rem 0.7rem;
   border-radius: 12px;
-  transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease, color 0.22s ease;
+  will-change: transform, opacity;
+  contain: layout style;
   cursor: pointer;
   text-align: left;
 }
 
 .am-lyric-line:hover {
-  color: rgba(255, 255, 255, 0.6);
+  opacity: 0.65;
 }
 
 .am-lyric-line.active {
   color: #ffffff;
-  font-size: 2rem;
-  transform: scale(1.04);
-  transform-origin: left center;
-  text-shadow: 0 0 25px rgba(255, 255, 255, 0.85), 0 0 45px rgba(0, 240, 255, 0.5);
   opacity: 1;
+  transform: scale(1);
+  text-shadow: 0 0 18px rgba(255, 255, 255, 0.48), 0 2px 14px rgba(0, 240, 255, 0.28);
+}
+
+.am-lyric-line.past {
+  opacity: 0.24;
 }
 
 .am-lyrics-loader {
@@ -4096,10 +4165,11 @@ body {
     font-size: 0.98rem;
   }
   .am-lyric-line {
-    font-size: 1.25rem;
+    font-size: 1.32rem;
+    transform: scale(0.93);
   }
   .am-lyric-line.active {
-    font-size: 1.55rem;
+    transform: scale(1);
   }
   .am-buttons-row {
     gap: 0.9rem;
@@ -6850,16 +6920,15 @@ body {
 
 .am-ambient-canvas {
   position: absolute;
-  left: -32px;
-  top: -32px;
-  width: calc(100% + 64px);
-  height: calc(100% + 64px);
+  left: -28px;
+  top: -28px;
+  width: calc(100% + 56px);
+  height: calc(100% + 56px);
   display: block;
   z-index: 1;
   pointer-events: none;
-  filter: blur(16px) saturate(1.04);
+  filter: blur(14px) saturate(1.04);
   transform: translateZ(0);
-  will-change: filter;
 }
 
 .am-ambient-canvas.hidden {
@@ -6945,8 +7014,20 @@ body {
 }
 
 .apple-music-modal.has-motion-fullscreen .am-album {
-  color: rgba(255, 255, 255, 0.80) !important;
+  color: rgba(255, 255, 255, 0.88) !important;
+  background: rgba(255, 255, 255, 0.1) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
   text-shadow: 0 1px 8px rgba(0, 0, 0, 0.55);
+}
+
+.apple-music-modal.has-motion-fullscreen .am-album:hover {
+  background: rgba(255, 255, 255, 0.22) !important;
+  color: #fff !important;
+}
+
+.album-card,
+.artist-bubble-card {
+  contain: layout style paint;
 }
 
 .apple-music-modal.has-motion-fullscreen .am-artist-separator,

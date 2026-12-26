@@ -39,14 +39,13 @@ body {
   padding-bottom: 130px;
 }
 
-/* Fondo Sunset GTA VI & Siluetas (sin blur GPU full-screen: degradado suave nativo) */
+/* Fondo Sunset GTA VI & Siluetas (full-viewport sin bordes rectangulares ni blur GPU costoso) */
 .vice-sunset-glow {
   position: fixed;
-  top: -15vh;
-  left: 5vw;
-  width: 90vw;
-  height: 85vh;
-  background: radial-gradient(ellipse at 50% 35%, rgba(255, 42, 133, 0.22) 0%, rgba(157, 0, 255, 0.14) 38%, rgba(0, 240, 255, 0.05) 62%, transparent 78%);
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: radial-gradient(ellipse 48% 46% at 50% 28%, rgba(255, 42, 133, 0.2) 0%, rgba(157, 0, 255, 0.12) 40%, rgba(0, 240, 255, 0.035) 68%, transparent 100%);
   pointer-events: none;
   z-index: 0;
 }
@@ -7308,6 +7307,152 @@ body {
     font-size: 0.5rem !important;
     padding: 0.05rem 0.22rem !important;
   }
+}
+
+/* Selector deslizante de velocidad (mantener presionado 1x) */
+#btnSpeed,
+#amBtnSpeed {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+
+.speed-popover {
+  position: fixed;
+  z-index: 1000005;
+  width: min(296px, calc(100vw - 24px));
+  padding: 0.9rem 1rem 0.8rem;
+  border-radius: 18px;
+  background: rgba(14, 7, 26, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.65), 0 0 24px rgba(0, 240, 255, 0.16);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  animation: speedPopIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.speed-popover.hidden {
+  display: none !important;
+}
+
+@keyframes speedPopIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.speed-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.7rem;
+}
+
+.speed-popover-label {
+  font-family: var(--font-display);
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.speed-popover-right {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.speed-popover-value {
+  font-family: var(--font-mono);
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #ffffff;
+  min-width: 3.1rem;
+  text-align: right;
+}
+
+.speed-popover-reset {
+  border: 1px solid rgba(0, 240, 255, 0.45);
+  background: rgba(0, 240, 255, 0.14);
+  color: var(--vice-cyan);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 0.18rem 0.48rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.speed-popover-reset:hover {
+  background: rgba(0, 240, 255, 0.28);
+  color: #fff;
+}
+
+.speed-popover-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff2a85 0%, #00f0ff var(--speed-pct, 33.3%), rgba(255, 255, 255, 0.18) var(--speed-pct, 33.3%), rgba(255, 255, 255, 0.18) 100%);
+  outline: none;
+  cursor: pointer;
+  margin: 0.2rem 0 0.7rem;
+}
+
+.speed-popover-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--vice-cyan);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5), 0 0 12px rgba(0, 240, 255, 0.55);
+  cursor: grab;
+}
+
+.speed-popover-range::-webkit-slider-thumb:active {
+  cursor: grabbing;
+  transform: scale(1.1);
+}
+
+.speed-popover-range::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--vice-cyan);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5), 0 0 12px rgba(0, 240, 255, 0.55);
+  cursor: grab;
+}
+
+.speed-popover-ticks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.2rem;
+}
+
+.speed-popover-ticks button {
+  flex: 1 1 0%;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.75);
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 0.24rem 0.1rem;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.speed-popover-ticks button.active,
+.speed-popover-ticks button:hover {
+  background: rgba(255, 255, 255, 0.92);
+  color: #080311;
+  border-color: #ffffff;
 }
 
 .toast {

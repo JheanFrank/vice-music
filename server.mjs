@@ -1987,7 +1987,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '9.0.7', status: 'online', engine: 'Vice Music 3D Coverflow + Apple Music Mini Lyrics Header & Clean Top Bar' }));
+      return res.end(JSON.stringify({ version: '9.0.8', status: 'online', engine: 'Vice Music 3D Coverflow + Seamless Viewport Glow & Long-Press Speed Slider' }));
     }
 
     // 0.0005 METADATOS DE ÁLBUM (Nb Tracks real desde servidor, inmune a bloqueo JSONP en Brave móvil)

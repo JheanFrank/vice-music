@@ -1759,9 +1759,16 @@ function setupEventListeners() {
     });
   }
 
-  // Botón de Velocidad (1x -> 1.25x -> 1.5x -> 2x)
+  // Botón de Velocidad (tap corto alterna; mantener presionado o clic derecho abre barra deslizante)
   if (btnSpeed) {
-    btnSpeed.addEventListener('click', cyclePlaybackSpeed);
+    bindSpeedLongPress(btnSpeed);
+    btnSpeed.addEventListener('click', () => {
+      if (btnSpeed._suppressNextClick) {
+        btnSpeed._suppressNextClick = false;
+        return;
+      }
+      cyclePlaybackSpeed();
+    });
   }
 
   // Reproductor Controles Fijos
@@ -1893,11 +1900,16 @@ function setupEventListeners() {
     amBtnForward.addEventListener('click', () => playNextTrack());
   }
   if (amBtnSpeed) {
+    bindSpeedLongPress(amBtnSpeed);
     amBtnSpeed.addEventListener('click', () => {
+      if (amBtnSpeed._suppressNextClick) {
+        amBtnSpeed._suppressNextClick = false;
+        return;
+      }
       cyclePlaybackSpeed();
-      if (amBtnSpeed) amBtnSpeed.innerText = `${state.currentSpeed}x`;
     });
   }
+  initSpeedPopoverEvents();
   if (amBtnMore) {
     amBtnMore.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -5745,26 +5757,155 @@ function completeCrossfade() {
   }
 }
 
-// Alternar velocidad (1x -> 1.25x -> 1.5x -> 2x)
+function formatSpeedLabel(speed) {
+  const num = Number(speed) || 1;
+  return `${parseFloat(num.toFixed(2))}x`;
+}
+
+function updateSpeedPopoverUi(speed) {
+  const valEl = document.getElementById('speedPopoverValue');
+  const rangeEl = document.getElementById('speedPopoverRange');
+  const pop = document.getElementById('speedPopover');
+  const label = formatSpeedLabel(speed);
+  if (valEl) valEl.textContent = label;
+  if (rangeEl) {
+    rangeEl.value = String(speed);
+    const pct = Math.max(0, Math.min(100, ((speed - 0.5) / 1.5) * 100));
+    rangeEl.style.setProperty('--speed-pct', `${pct}%`);
+  }
+  if (pop) {
+    pop.querySelectorAll('.speed-popover-ticks button').forEach(btn => {
+      const btnSpeedVal = Number(btn.getAttribute('data-speed'));
+      btn.classList.toggle('active', Math.abs(btnSpeedVal - speed) < 0.025);
+    });
+  }
+}
+
+function applyPlaybackSpeed(rawSpeed) {
+  const clamped = Math.max(0.5, Math.min(2, Math.round((Number(rawSpeed) || 1) * 20) / 20));
+  state.currentSpeed = clamped;
+  const label = formatSpeedLabel(clamped);
+
+  if (speedLabel) speedLabel.innerText = label;
+  if (amBtnSpeed) amBtnSpeed.innerText = label;
+  updateSpeedPopoverUi(clamped);
+
+  // Aplicar a YouTube (elige la tasa soportada más cercana dentro del iframe)
+  if ((state.playbackSource === 'full' || state.playbackSource === 'full_yt') && ytPlayer && typeof ytPlayer.setPlaybackRate === 'function') {
+    let targetYtRate = clamped;
+    try {
+      const avail = typeof ytPlayer.getAvailablePlaybackRates === 'function' ? ytPlayer.getAvailablePlaybackRates() : null;
+      const rates = (Array.isArray(avail) && avail.length > 0) ? avail : [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+      targetYtRate = rates.reduce((best, r) => Math.abs(r - clamped) < Math.abs(best - clamped) ? r : best, rates[0]);
+    } catch (_) {}
+    try { ytPlayer.setPlaybackRate(targetYtRate); } catch (_) {}
+  }
+
+  // Aplicar exacto al Audio HTML5 (activo y fade)
+  if (state.activeAudio) state.activeAudio.playbackRate = clamped;
+  if (state.fadeAudio) state.fadeAudio.playbackRate = clamped;
+  if (typeof resetLyricsClockAnchor === 'function') {
+    resetLyricsClockAnchor(getCurrentMediaTimeRaw());
+  }
+}
+
+function openSpeedPopover(anchorEl) {
+  const pop = document.getElementById('speedPopover');
+  if (!pop || !anchorEl) return;
+  updateSpeedPopoverUi(state.currentSpeed || 1);
+  pop.classList.remove('hidden');
+
+  const rect = anchorEl.getBoundingClientRect();
+  const popW = pop.offsetWidth || 296;
+  const popH = pop.offsetHeight || 116;
+  let left = rect.left + rect.width / 2 - popW / 2;
+  left = Math.max(12, Math.min(window.innerWidth - popW - 12, left));
+  let top = rect.top - popH - 14;
+  if (top < 12) top = Math.min(window.innerHeight - popH - 12, rect.bottom + 12);
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+}
+
+function closeSpeedPopover() {
+  const pop = document.getElementById('speedPopover');
+  if (pop) pop.classList.add('hidden');
+}
+
+function bindSpeedLongPress(btn) {
+  if (!btn || btn._speedLongPressBound) return;
+  btn._speedLongPressBound = true;
+  let holdTimer = null;
+  let startX = 0;
+  let startY = 0;
+
+  const clearHold = () => {
+    if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+  };
+
+  btn.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    startX = e.clientX;
+    startY = e.clientY;
+    btn._suppressNextClick = false;
+    clearHold();
+    holdTimer = setTimeout(() => {
+      holdTimer = null;
+      btn._suppressNextClick = true;
+      openSpeedPopover(btn);
+    }, 320);
+  });
+
+  btn.addEventListener('pointermove', (e) => {
+    if (!holdTimer) return;
+    if (Math.hypot(e.clientX - startX, e.clientY - startY) > 12) clearHold();
+  });
+
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => {
+    btn.addEventListener(ev, clearHold);
+  });
+
+  btn.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    clearHold();
+    openSpeedPopover(btn);
+  });
+}
+
+function initSpeedPopoverEvents() {
+  const pop = document.getElementById('speedPopover');
+  const rangeEl = document.getElementById('speedPopoverRange');
+  const resetBtn = document.getElementById('speedPopoverReset');
+  if (!pop || pop._eventsBound) return;
+  pop._eventsBound = true;
+
+  if (rangeEl) {
+    rangeEl.addEventListener('input', () => applyPlaybackSpeed(rangeEl.value));
+  }
+  if (resetBtn) {
+    resetBtn.addEventListener('click', () => applyPlaybackSpeed(1));
+  }
+  pop.querySelectorAll('.speed-popover-ticks button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      applyPlaybackSpeed(btn.getAttribute('data-speed'));
+    });
+  });
+
+  document.addEventListener('pointerdown', (e) => {
+    if (pop.classList.contains('hidden')) return;
+    if (e.target.closest('#speedPopover') || e.target.closest('#btnSpeed') || e.target.closest('#amBtnSpeed')) return;
+    closeSpeedPopover();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeSpeedPopover();
+  });
+}
+
+// Alternar velocidad (tap corto: 1x -> 1.25x -> 1.5x -> 2x)
 function cyclePlaybackSpeed() {
   const speeds = [1, 1.25, 1.5, 2];
   const currentIndex = speeds.indexOf(state.currentSpeed);
-  const nextIndex = (currentIndex + 1) % speeds.length;
-  state.currentSpeed = speeds[nextIndex];
-
-  if (speedLabel) {
-    speedLabel.innerText = `${state.currentSpeed}x`;
-  }
-
-  // Aplicar a YouTube
-  if ((state.playbackSource === 'full' || state.playbackSource === 'full_yt') && ytPlayer && typeof ytPlayer.setPlaybackRate === 'function') {
-    ytPlayer.setPlaybackRate(state.currentSpeed);
-  }
-
-  // Aplicar a Audio HTML5
-  if (state.audio) {
-    state.audio.playbackRate = state.currentSpeed;
-  }
+  const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % speeds.length;
+  applyPlaybackSpeed(speeds[nextIndex]);
 }
 
 function setPlayingState(playing) {
@@ -6673,7 +6814,7 @@ function openAppleMusicModal(navOpts = {}) {
 
   // Sincronizar velocidad
   if (amBtnSpeed) {
-    amBtnSpeed.innerText = `${state.currentSpeed || 1}x`;
+    amBtnSpeed.innerText = formatSpeedLabel(state.currentSpeed || 1);
   }
 
   // Sincronizar Smart DJ UI

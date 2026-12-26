@@ -3166,7 +3166,11 @@ async function switchArtistTab(mode, artistName, artistId) {
             </div>
             <div class="ranking-track-meta">
               <span class="ranking-track-title" title="${track.title}">${track.title}</span>
-              <span class="ranking-track-artist">${formatArtistPills(track.artist ? (track.artist.name || track.artist) : artistName)}</span>
+              <span class="ranking-track-artist">${formatArtistPills(
+                Array.isArray(track.contributors) && track.contributors.length > 1
+                  ? track.contributors.map(c => c.name).filter(Boolean).join(' x ')
+                  : (track.artist ? (track.artist.name || track.artist) : artistName)
+              )}</span>
             </div>
           </div>
           <div class="ranking-album-cell">
@@ -3224,7 +3228,7 @@ async function switchArtistTab(mode, artistName, artistId) {
 
       artistContentContainer.innerHTML = '';
       artistContentContainer.appendChild(wrapper);
-      prewarmTrackVideoIds(topTracks.slice(0, 8));
+      prewarmTrackVideoIds(tracks.slice(0, 8));
 
     } else if (mode === 'albums') {
       const albData = await fetchDeezerJsonp(`/search/album?q=${encodeURIComponent(artistName)}&limit=25`);

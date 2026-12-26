@@ -44,8 +44,31 @@ function normalizeStr(str) {
   return (str || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[øØ]/g, 'o')
+    .replace(/[łŁ]/g, 'l')
+    .replace(/[đĐðÐ]/g, 'd')
+    .replace(/ß/g, 'ss')
+    .replace(/[æÆ]/g, 'ae')
+    .replace(/[œŒ]/g, 'oe')
+    .replace(/[þÞ]/g, 'th')
     .toLowerCase()
     .trim();
+}
+
+function collapseDoubles(str) {
+  return (str || '').replace(/(.)\1+/g, '$1');
+}
+
+function matchesArtistToken(haystackNorm, tokenNorm) {
+  if (!tokenNorm) return false;
+  const escaped = tokenNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp('\\b' + escaped + '\\b', 'i').test(haystackNorm)) return true;
+  if (tokenNorm.length >= 4) {
+    const collapsedTok = collapseDoubles(tokenNorm);
+    const words = haystackNorm.split(/[^a-z0-9]+/).filter(w => w.length >= 4);
+    if (words.some(w => collapseDoubles(w) === collapsedTok)) return true;
+  }
+  return false;
 }
 
 const ARTIST_STOP_WORDS = new Set(['de', 'la', 'el', 'los', 'las', 'del', 'san', 'y', 'e', 'en', 'con', 'por', 'the', 'and', 'of', 'ft', 'feat']);
@@ -321,8 +344,8 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
 
   const work = (async () => {
   try {
-    // Si no tenemos duración real (>30 y !=180), consultar Deezer brevemente para exigir match al segundo
-    if (!targetDur || targetDur <= 30 || targetDur === 180) {
+    // Si no tenemos duración real (>30 s), consultar Deezer brevemente para exigir match al segundo
+    if (!targetDur || targetDur <= 30) {
       const dzQ = encodeURIComponent(`track:"${cleanTitle.replace(/\([^)]*\)/g, '').trim()}" artist:"${mainArtist}"`);
       const dzRes = await fetch(`https://api.deezer.com/search?q=${dzQ}&limit=3`, {
         headers: { 'User-Agent': USER_AGENT },
@@ -332,7 +355,7 @@ async function resolveOfficialSoundCloud(artist, title, durationParam = 0) {
         targetDur = dzRes.data[0].duration;
       }
     }
-    if (!targetDur || targetDur <= 30 || targetDur === 180) {
+    if (!targetDur || targetDur <= 30) {
       return null; // Jamás arriesgar audios sin duración oficial contrastada
     }
 
@@ -532,6 +555,7 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
   }
   const ytWork = (async () => {
   const userWantsLofi = /lofi|lo-fi|lo fi/i.test(`${title} ${artist}`);
+  const userWantsEditionRemix = /\b(2k\d{2}|20th|anniversary|latin house|hard techno|techno|house mix|tech house|afro house|guaracha|dembow remix|extended mix|club mix|dj mix|bootleg|flip|mashup|sped up|speed up|nightcore|8d|bass boosted|reverb|rework|re-?recorded)\b/i.test(`${title} ${artist}`);
   const isRemixRequest = /remix|rmx/i.test(`${title} ${artist}`);
   const userWantsFemale = /female|mujer|femenin/i.test(`${title} ${artist}`);
   const userWantsLive = /en vivo|live|concierto|en directo/i.test(`${title} ${artist}`);
@@ -580,7 +604,7 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
   // Buscar ISRC/Colaboradores en Deezer EN PARALELO con las consultas base de YouTube (elimina 2-3.5s de espera secuencial en frío)
   let isrc = isrcParam;
   let resolvedArtist = cleanArtist;
-  const hasRealDur = durationParam > 30 && durationParam !== 180;
+  const hasRealDur = durationParam > 30;
 
   const baseYtQueries = [];
   const usedQueryNorms = new Set();
@@ -647,19 +671,21 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
             if (originalRequestedArtists.length > 0) {
               const allReqMatch = originalRequestedArtists.every(reqArt => {
                 const tokens = normalizeStr(reqArt).split(/\s+/).filter(w => w.length >= 3 && !ARTIST_STOP_WORDS.has(w));
-                return tokens.length === 0 || tokens.some(t => dArtist.includes(t) || dTitle.includes(t));
+                return tokens.length === 0 || tokens.some(t => matchesArtistToken(dArtist, t) || matchesArtistToken(dTitle, t));
               });
               if (!allReqMatch) return false;
             }
 
-            if (!dArtist.includes(priNorm) && !priNorm.includes(dArtist)) return false;
+            const priTokensDz = priNorm.split(/\s+/).filter(w => w.length >= 3 && !ARTIST_STOP_WORDS.has(w));
+            if (!dArtist.includes(priNorm) && !priNorm.includes(dArtist) && !(priTokensDz.length > 0 && priTokensDz.some(t => matchesArtistToken(dArtist, t)))) return false;
             if (!userWantsFemale && /female version|version femenina|versión femenina/i.test(dTitle)) return false;
+            if (!userWantsEditionRemix && /\b(2k\d{2}|20th|anniversary|latin house|hard techno|techno mix|house mix|tech house|afro house|guaracha|extended mix|club mix|dj mix|bootleg|flip|mashup|sped up|speed up|nightcore|8d|bass boosted|reverb|rework|re-?recorded)\b/i.test(dTitle)) return false;
             if (isRemixRequest && !/remix|rmx/i.test(dTitle)) return false;
             return true;
           });
 
           if (bestDz && bestDz.id) {
-            if ((!durationParam || durationParam < 30 || durationParam === 180) && bestDz.duration > 30) {
+            if ((!durationParam || durationParam <= 30) && bestDz.duration > 30) {
               durationParam = bestDz.duration;
             }
             try {
@@ -697,7 +723,7 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
     }
 
     // Si aún no detectamos colaboradores y no tenemos duración real, consultar iTunes brevemente
-    if ((!durationParam || durationParam < 30 || durationParam === 180) && !resolvedArtist.includes('&') && !resolvedArtist.includes('x') && !resolvedArtist.includes('X') && !resolvedArtist.includes('feat') && !resolvedArtist.includes(',')) {
+    if ((!durationParam || durationParam <= 30) && !resolvedArtist.includes('&') && !resolvedArtist.includes('x') && !resolvedArtist.includes('X') && !resolvedArtist.includes('feat') && !resolvedArtist.includes(',')) {
       try {
         const itRes = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(cleanArtist + ' ' + cleanTitle)}&entity=song&limit=5`, {
           headers: { 'User-Agent': USER_AGENT },
@@ -763,6 +789,9 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
     if (t.includes('parodia') || t.includes('karaoke') || t.includes('instrumental') || t.includes('pista') || t.includes('sin voz') || t.includes('type beat') || t.includes('reaccion') || t.includes('reaction') || t.includes('tutorial') || t.includes('1 hour') || t.includes('1 hora') || t.includes('slowed') || t.includes('loop')) {
       return -9999;
     }
+    if (!userWantsEditionRemix && /\b(2k\d{2}|20th|anniversary|latin house|hard techno|techno mix|house mix|tech house|afro house|guaracha|dembow remix|extended mix|club mix|dj mix|bootleg|flip|mashup|sped up|speed up|nightcore|8d|bass boosted|reverb|rework|re-?recorded)\b/i.test(t)) {
+      return -9999;
+    }
     if (BAD_CHANNELS.some(b => ch.includes(normalizeStr(b)))) return -9999;
 
     // Descartar versiones "En Vivo" / "Live" / "Concierto" si la pista original NO es en vivo
@@ -821,12 +850,12 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
     }
 
     // 3. REQUISITO OBLIGATORIO DE ARTISTAS SOLICITADOS (INQUEBRANTABLE)
-    // Todos los artistas que fueron originalmente solicitados DEBEN coincidir en el video
+    // Todos los artistas que fueron originalmente solicitados DEBEN coincidir en el video (permite Køddy/Koddy/Kody con letras dobles y ø->o)
     if (originalRequestedArtists.length > 0) {
       for (const reqArt of originalRequestedArtists) {
         const reqTokens = normalizeStr(reqArt).split(/\s+/).filter(w => w.length >= 3 && !ARTIST_STOP_WORDS.has(w));
         if (reqTokens.length > 0) {
-          const reqMatched = reqTokens.some(w => new RegExp('\\b' + w + '\\b', 'i').test(combined));
+          const reqMatched = reqTokens.some(w => matchesArtistToken(combined, w));
           if (!reqMatched) {
             return -9999; // DISQUALIFIED! Falta un artista solicitado obligatoriamente (ej: Bad Bunny)
           }
@@ -839,7 +868,7 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
       .split(/\s+/)
       .filter(w => w.length >= 3 && !ARTIST_STOP_WORDS.has(w));
     if (primaryTokens.length > 0) {
-      const primaryMatched = primaryTokens.some(w => new RegExp('\\b' + w + '\\b', 'i').test(combined));
+      const primaryMatched = primaryTokens.some(w => matchesArtistToken(combined, w));
       if (!primaryMatched) {
         return -9999; // DISQUALIFIED! Falta el artista principal (ej: Ryan Castro en lugar de Bryant Myers)
       }
@@ -849,7 +878,7 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
       let matchedArtistsCount = 0;
       for (const aName of allArtistNames) {
         const aWords = normalizeStr(aName).split(/\s+/).filter(w => w.length >= 3 && !ARTIST_STOP_WORDS.has(w));
-        if (aWords.length > 0 && aWords.some(w => new RegExp('\\b' + w + '\\b', 'i').test(combined))) {
+        if (aWords.length > 0 && aWords.some(w => matchesArtistToken(combined, w))) {
           matchedArtistsCount++;
         }
       }
@@ -885,18 +914,18 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
       }
     }
     
-    // 5. Comparación Exacta de Duración con el Preview Oficial de Deezer/iTunes
-    if (durationParam > 30 && durationParam !== 180 && c.durSec > 0) {
+    // 5. Comparación Exacta de Duración con el Preview Oficial de Deezer/iTunes (180s = 3:00 real!)
+    if (durationParam > 30 && c.durSec > 0) {
       const diff = Math.abs(c.durSec - durationParam);
-      if (diff > 25) {
-        return -9999; // DISQUALIFIED! Más de 25s de diferencia con el preview oficial no es la misma versión
+      if (diff > 22) {
+        return -9999; // DISQUALIFIED! Más de 22s de diferencia con el preview oficial no es la misma versión
       }
-      if (diff <= 3) s += 400;
+      if (diff <= 3) s += 450;
       else if (diff <= 7) s += 250;
-      else if (diff <= 14) s += 120;
-      else if (diff <= 20) s += 40;
-      else s -= 250;
-    } else if (c.durSec >= 290 && c.durSec <= 325 && (durationParam === 0 || durationParam === 180)) {
+      else if (diff <= 12) s += 60;
+      else if (diff <= 16) s -= 150;
+      else s -= 450;
+    } else if (c.durSec >= 290 && c.durSec <= 325 && durationParam <= 30) {
       s += 350; // Gran bonificación si dura alrededor de 5 minutos (duración estándar de Ojalá 5:05)
     }
     
@@ -965,7 +994,7 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
     const aWords = normalizeStr(aName).split(/\s+/).filter(w => w.length >= 3 && !ARTIST_STOP_WORDS.has(w));
     return aWords.length === 0 || aWords.some(w => new RegExp('\\b' + w + '\\b', 'i').test(normalizeStr(`${top1.title} ${top1.channel}`)));
   }) : false;
-  const top1DurExact = top1 && (durationParam <= 30 || durationParam === 180 || (top1.durSec > 0 && Math.abs(top1.durSec - durationParam) <= 4));
+  const top1DurExact = top1 && (durationParam <= 30 || (top1.durSec > 0 && Math.abs(top1.durSec - durationParam) <= 4));
   const top1Official = top1 && (top1Ch.includes('vevo') || (top1.isTopic && top1.score >= 1500) || allArtistNames.some(aName => top1Ch.includes(normalizeStr(aName))));
   const hasWave1Lock = Boolean(top1 && top1AllArtists && top1DurExact && top1Official && top1.score >= 1400);
 
@@ -1013,7 +1042,8 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
 
         if (BAD_CHANNELS.some(b => ch.includes(normalizeStr(b)))) return { ...c, score: -9999 };
         if (/cover|homenaje|karaoke|instrumental|\bpista\b|sin voz|no vocal|type beat|parodia|slowed|1 hour|1 hora|reaction/i.test(t) || (!userWantsLofi && /\blofi\b|\blo-fi\b|\blo fi\b/i.test(t))) return { ...c, score: -9999 };
-        if (durationParam > 30 && durationParam !== 180 && c.durSec > 0 && Math.abs(c.durSec - durationParam) > 25) {
+        if (!userWantsEditionRemix && /\b(2k\d{2}|20th|anniversary|latin house|hard techno|techno mix|house mix|tech house|afro house|guaracha|dembow remix|extended mix|club mix|dj mix|bootleg|flip|mashup|sped up|speed up|nightcore|8d|bass boosted|reverb|rework|re-?recorded)\b/i.test(t)) return { ...c, score: -9999 };
+        if (durationParam > 30 && c.durSec > 0 && Math.abs(c.durSec - durationParam) > 22) {
           return { ...c, score: -9999 };
         }
         
@@ -1030,9 +1060,9 @@ async function resolveFullAudio(artist, title, durationParam = 0, isrcParam = ''
           }
           s += 500;
         } else {
-          // Requiere al menos el artista principal
+          // Requiere al menos el artista principal (permite letras dobles y ø->o)
           const priTokens = normalizeStr(primaryArtist).split(/\s+/).filter(w => w.length >= 3 && !ARTIST_STOP_WORDS.has(w));
-          if (priTokens.length > 0 && !priTokens.some(w => combined.includes(w))) {
+          if (priTokens.length > 0 && !priTokens.some(w => matchesArtistToken(combined, w))) {
             return { ...c, score: -9999 };
           }
           s += 300;
@@ -1956,7 +1986,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '8.9.6', status: 'online', engine: 'Vice Music 3D Coverflow + Strict Artist-Topic & Fast Wave1-Lock FullAudio' }));
+      return res.end(JSON.stringify({ version: '8.9.7', status: 'online', engine: 'Vice Music 3D Coverflow + Strict Preview Match, Lyrics Sync & Browser History Navigation' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT

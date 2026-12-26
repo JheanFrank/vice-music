@@ -860,9 +860,37 @@ const appleMusicState = {
   trackKey: null,
   currentMotion: null,
   lyrics: [], // [ { time: number, text: string, el: HTMLElement } ]
+  lyricsMetaDur: 0,
+  lyricsTrackVideoTitle: '',
   activeLyricIndex: -1,
   isFetchingLyrics: false
 };
+let lyricsSyncTicker = null;
+
+function startLyricsSyncTicker() {
+  stopLyricsSyncTicker();
+  lyricsSyncTicker = setInterval(() => {
+    if (!appleMusicState.isOpen || appleMusicState.activeTab !== 'lyrics') {
+      stopLyricsSyncTicker();
+      return;
+    }
+    if (!state.isPlaying || !appleMusicState.lyrics || appleMusicState.lyrics.length === 0) return;
+    const isYtMode = (state.playbackSource === 'full' || state.playbackSource === 'full_yt') && ytPlayer && typeof ytPlayer.getCurrentTime === 'function';
+    const cur = isYtMode
+      ? (ytPlayer.getCurrentTime() || 0)
+      : (state.audio ? state.audio.currentTime || 0 : 0);
+    if (Number.isFinite(cur) && cur >= 0) {
+      updateLyricsSync(cur);
+    }
+  }, 100);
+}
+
+function stopLyricsSyncTicker() {
+  if (lyricsSyncTicker) {
+    clearInterval(lyricsSyncTicker);
+    lyricsSyncTicker = null;
+  }
+}
 
 // Re-encuadrar automáticamente el video editorial al rotar el teléfono o redimensionar PC
 try {
@@ -1361,6 +1389,146 @@ function handleLogout() {
 }
 
 // ========================================================
+// ENRUTADOR SPA CON HISTORIAL DEL NAVEGADOR (ATRÁS / ADELANTE)
+// ========================================================
+let isApplyingHistory = false;
+let lastSearchQueryNav = '';
+
+function buildNavHash(nav) {
+  if (!nav || !nav.view || nav.view === 'home') return '#/home';
+  if (nav.view === 'playlist') return '#/playlist';
+  if (nav.view === 'search') {
+    const mode = nav.mode === 'tracks' ? 'tracks' : 'albums';
+    const q = (nav.query || '').trim();
+    return `#/search?mode=${encodeURIComponent(mode)}${q ? `&q=${encodeURIComponent(q)}` : ''}`;
+  }
+  if (nav.view === 'album' && nav.albumId) return `#/album/${encodeURIComponent(String(nav.albumId))}`;
+  if (nav.view === 'artist' && nav.artistName) return `#/artist/${encodeURIComponent(String(nav.artistName))}`;
+  if (nav.view === 'player') return '#/player';
+  return '#/home';
+}
+
+function parseNavHash(hashStr) {
+  const raw = (hashStr || '').replace(/^#/, '');
+  if (!raw || raw === '/' || raw === '/home') return { view: 'home' };
+  if (raw === '/playlist') return { view: 'playlist' };
+  if (raw === '/player') return { view: 'player' };
+  if (raw.startsWith('/search')) {
+    const qs = raw.includes('?') ? raw.slice(raw.indexOf('?') + 1) : '';
+    const sp = new URLSearchParams(qs);
+    return {
+      view: 'search',
+      mode: sp.get('mode') === 'tracks' ? 'tracks' : 'albums',
+      query: sp.get('q') || ''
+    };
+  }
+  if (raw.startsWith('/album/')) {
+    const id = decodeURIComponent(raw.slice(7));
+    if (id) return { view: 'album', albumId: id };
+  }
+  if (raw.startsWith('/artist/')) {
+    const name = decodeURIComponent(raw.slice(8));
+    if (name) return { view: 'artist', artistName: name };
+  }
+  return { view: 'home' };
+}
+
+function navEquals(a, b) {
+  if (!a || !b) return false;
+  return a.view === b.view
+    && (a.mode || '') === (b.mode || '')
+    && (a.query || '') === (b.query || '')
+    && String(a.albumId || '') === String(b.albumId || '')
+    && (a.artistName || '') === (b.artistName || '');
+}
+
+function pushNavState(nav, replace = false) {
+  if (isApplyingHistory || !nav || !nav.view) return;
+  const cur = window.history.state;
+  const hash = buildNavHash(nav);
+  if (!replace && navEquals(cur, nav)) return;
+  const nextIdx = replace
+    ? (typeof cur?.idx === 'number' ? cur.idx : 0)
+    : ((typeof cur?.idx === 'number' ? cur.idx : 0) + 1);
+  const entry = { ...nav, idx: nextIdx };
+  try {
+    if (replace) window.history.replaceState(entry, '', hash);
+    else window.history.pushState(entry, '', hash);
+  } catch (_) {
+    try { window.location.hash = hash; } catch (_) {}
+  }
+}
+
+function applyNavState(nav) {
+  if (!nav || !nav.view) nav = { view: 'home' };
+  isApplyingHistory = true;
+  try {
+    if (nav.view === 'player') {
+      if (state.currentTrack) {
+        openAppleMusicModal({ fromHistory: true });
+      } else {
+        switchViewMode('home', { fromHistory: true });
+        try { window.history.replaceState({ view: 'home', idx: typeof nav.idx === 'number' ? nav.idx : 0 }, '', '#/home'); } catch (_) {}
+      }
+      return;
+    }
+
+    if (appleMusicState.isOpen) {
+      closeAppleMusicModal({ fromHistory: true });
+    }
+
+    if (nav.view === 'home') {
+      switchViewMode('home', { fromHistory: true });
+    } else if (nav.view === 'playlist') {
+      switchViewMode('playlist', { fromHistory: true });
+    } else if (nav.view === 'search') {
+      const targetMode = nav.mode === 'tracks' ? 'tracks' : 'albums';
+      const q = (nav.query || '').trim() || 'Blessd';
+      if (searchInput) searchInput.value = q;
+      state.currentMode = targetMode;
+      const playlistSection = document.getElementById('playlistSection');
+      const tabPlaylist = document.getElementById('tabPlaylist');
+      const artistDetailView = document.getElementById('artistDetailView');
+      if (artistDetailView) artistDetailView.classList.add('hidden');
+      if (albumDetailView) albumDetailView.classList.add('hidden');
+      if (homeSection) homeSection.classList.add('hidden');
+      if (playlistSection) playlistSection.classList.add('hidden');
+      if (tabPlaylist) tabPlaylist.classList.remove('active');
+      if (tabHome) tabHome.classList.remove('active');
+      if (tabAlbums) tabAlbums.classList.toggle('active', targetMode === 'albums');
+      if (tabTracks) tabTracks.classList.toggle('active', targetMode === 'tracks');
+      if (catalogSection) catalogSection.classList.remove('hidden');
+      if (resultsTitle) resultsTitle.innerText = targetMode === 'albums' ? 'ÁLBUMES DISPONIBLES' : 'PISTAS IDENTIFICADAS';
+      performSearch(q, { fromHistory: true });
+    } else if (nav.view === 'album' && nav.albumId) {
+      openAlbumDetail(nav.albumId, { fromHistory: true });
+    } else if (nav.view === 'artist' && nav.artistName) {
+      openArtistProfile(nav.artistName, { fromHistory: true });
+    } else {
+      switchViewMode('home', { fromHistory: true });
+    }
+  } finally {
+    isApplyingHistory = false;
+  }
+}
+
+function navigateBackOr(fallbackNav) {
+  const curIdx = window.history.state?.idx;
+  if (typeof curIdx === 'number' && curIdx > 0) {
+    window.history.back();
+  } else {
+    const target = fallbackNav || { view: 'home' };
+    applyNavState(target);
+    pushNavState(target, true);
+  }
+}
+
+window.addEventListener('popstate', (e) => {
+  const target = (e.state && e.state.view) ? e.state : parseNavHash(window.location.hash);
+  applyNavState(target);
+});
+
+// ========================================================
 // INICIALIZACIÓN
 // ========================================================
 document.addEventListener('DOMContentLoaded', () => {
@@ -1372,7 +1540,16 @@ document.addEventListener('DOMContentLoaded', () => {
   setInterval(updateClockIndicator, 30000);
   startVisualizer();
   loadHomeContent();
-  switchViewMode('home');
+
+  const initialNav = parseNavHash(window.location.hash);
+  if (initialNav.view === 'player') {
+    const cleanHome = { view: 'home', idx: 0 };
+    try { window.history.replaceState(cleanHome, '', '#/home'); } catch (_) {}
+    applyNavState(cleanHome);
+  } else {
+    try { window.history.replaceState({ ...initialNav, idx: 0 }, '', buildNavHash(initialNav)); } catch (_) {}
+    applyNavState(initialNav);
+  }
 
   // Sincronizar etiqueta de versión dinámica sin caché
   fetch('/api/version?t=' + Date.now()).then(r => r.json()).then(data => {
@@ -1415,15 +1592,12 @@ function setupEventListeners() {
 
   // Botón Volver de la vista de Álbum
   btnBackToAlbums.addEventListener('click', () => {
-    albumDetailView.classList.add('hidden');
-    if (state.currentMode === 'home') {
-      if (homeSection) homeSection.classList.remove('hidden');
-    } else if (state.currentMode === 'playlist') {
-      const playlistSection = document.getElementById('playlistSection');
-      if (playlistSection) playlistSection.classList.remove('hidden');
-    } else {
-      if (catalogSection) catalogSection.classList.remove('hidden');
-    }
+    const fallback = state.currentMode === 'playlist'
+      ? { view: 'playlist' }
+      : (state.currentMode === 'albums' || state.currentMode === 'tracks'
+        ? { view: 'search', mode: state.currentMode, query: lastSearchQueryNav || searchInput.value.trim() || 'Blessd' }
+        : { view: 'home' });
+    navigateBackOr(fallback);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
@@ -1431,15 +1605,10 @@ function setupEventListeners() {
   const btnBackFromArtist = document.getElementById('btnBackFromArtist');
   if (btnBackFromArtist) {
     btnBackFromArtist.addEventListener('click', () => {
-      const artistDetailView = document.getElementById('artistDetailView');
-      if (artistDetailView) artistDetailView.classList.add('hidden');
-      if (state.previousMode === 'albums' || state.previousMode === 'tracks') {
-        if (catalogSection) catalogSection.classList.remove('hidden');
-      } else if (state.previousMode === 'album_detail') {
-        if (albumDetailView) albumDetailView.classList.remove('hidden');
-      } else {
-        if (homeSection) homeSection.classList.remove('hidden');
-      }
+      const fallback = (state.previousMode === 'albums' || state.previousMode === 'tracks')
+        ? { view: 'search', mode: state.previousMode, query: lastSearchQueryNav || searchInput.value.trim() || 'Blessd' }
+        : { view: 'home' };
+      navigateBackOr(fallback);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
   }
@@ -1601,7 +1770,13 @@ function setupEventListeners() {
   }
 
   if (btnMinimizeAm) {
-    btnMinimizeAm.addEventListener('click', closeAppleMusicModal);
+    btnMinimizeAm.addEventListener('click', () => {
+      if (window.history.state?.view === 'player' && (window.history.state?.idx || 0) > 0) {
+        window.history.back();
+      } else {
+        closeAppleMusicModal();
+      }
+    });
   }
   if (btnAmTabCover) {
     btnAmTabCover.addEventListener('click', () => switchAppleMusicTab('cover'));
@@ -1852,7 +2027,11 @@ function setupEventListeners() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (appleMusicState.isOpen) {
-        closeAppleMusicModal();
+        if (window.history.state?.view === 'player' && (window.history.state?.idx || 0) > 0) {
+          window.history.back();
+        } else {
+          closeAppleMusicModal();
+        }
       } else {
         closeLoginModal();
       }
@@ -1860,9 +2039,12 @@ function setupEventListeners() {
   });
 }
 
-function switchViewMode(mode) {
+function switchViewMode(mode, navOpts = {}) {
+  const fromHistory = !!navOpts.fromHistory;
   state.currentMode = mode;
   albumDetailView.classList.add('hidden');
+  const artistDetailView = document.getElementById('artistDetailView');
+  if (artistDetailView) artistDetailView.classList.add('hidden');
   const playlistSection = document.getElementById('playlistSection');
   const tabPlaylist = document.getElementById('tabPlaylist');
 
@@ -1877,6 +2059,7 @@ function switchViewMode(mode) {
     searchHeaderTitle.innerText = 'BUSCA CUALQUIER ARTISTA O CANCIÓN';
     searchHeaderSub.innerHTML = 'Escribe cualquier artista o canción para explorar discografías completas y sencillos en alta calidad.';
     searchInput.placeholder = 'Busca cualquier artista o canción...';
+    if (!fromHistory) pushNavState({ view: 'home' });
     return;
   }
 
@@ -1890,6 +2073,7 @@ function switchViewMode(mode) {
     if (playlistSection) playlistSection.classList.remove('hidden');
     searchHeaderTitle.innerText = 'TU COLECCIÓN PRIVADA EN 3D';
     searchHeaderSub.innerHTML = 'Disfruta de tus canciones guardadas en el carrusel Coverflow 3D interactivo.';
+    if (!fromHistory) pushNavState({ view: 'playlist' });
     loadUserPlaylist();
     return;
   }
@@ -1918,19 +2102,27 @@ function switchViewMode(mode) {
   }
 
   const query = searchInput.value.trim() || 'Blessd';
-  performSearch(query);
+  performSearch(query, { fromHistory });
 }
 
 // Búsqueda Híbrida (Backend Render + Cliente Deezer JSONP Directo)
-async function performSearch(query) {
+async function performSearch(query, navOpts = {}) {
   if (!query || !query.trim()) return;
+  const fromHistory = !!navOpts.fromHistory;
+  const cleanQ = query.trim();
+  lastSearchQueryNav = cleanQ;
 
   // Si estábamos en modo 'home', activar visualmente el modo 'albums'
-  if (state.currentMode === 'home') {
+  if (state.currentMode === 'home' || state.currentMode === 'playlist') {
     state.currentMode = 'albums';
     if (tabHome) tabHome.classList.remove('active');
+    const tabPlaylist = document.getElementById('tabPlaylist');
+    if (tabPlaylist) tabPlaylist.classList.remove('active');
     if (tabAlbums) tabAlbums.classList.add('active');
     if (tabTracks) tabTracks.classList.remove('active');
+  }
+  if (!fromHistory) {
+    pushNavState({ view: 'search', mode: state.currentMode === 'tracks' ? 'tracks' : 'albums', query: cleanQ });
   }
 
   const artistDetailView = document.getElementById('artistDetailView');
@@ -2184,8 +2376,10 @@ function renderAlbums(albums) {
 }
 
 // Abrir Vista Detallada del Álbum con TODAS sus canciones y DESCARGA COMPLETA
-async function openAlbumDetail(albumId) {
+async function openAlbumDetail(albumId, navOpts = {}) {
+  const fromHistory = !!navOpts.fromHistory;
   state.previousMode = state.currentMode || 'album_detail';
+  if (!fromHistory) pushNavState({ view: 'album', albumId: String(albumId) });
   const artistDetailView = document.getElementById('artistDetailView');
   if (artistDetailView) artistDetailView.classList.add('hidden');
   if (homeSection) homeSection.classList.add('hidden');
@@ -2564,6 +2758,13 @@ function normalizeStr(str) {
   return (str || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[øØ]/g, 'o')
+    .replace(/[łŁ]/g, 'l')
+    .replace(/[đĐðÐ]/g, 'd')
+    .replace(/ß/g, 'ss')
+    .replace(/[æÆ]/g, 'ae')
+    .replace(/[œŒ]/g, 'oe')
+    .replace(/[þÞ]/g, 'th')
     .toLowerCase()
     .trim();
 }
@@ -2653,11 +2854,13 @@ document.addEventListener('click', (e) => {
 });
 
 // ========================================================
-async function openArtistProfile(artistName) {
+async function openArtistProfile(artistName, navOpts = {}) {
   if (!artistName) return;
+  const fromHistory = !!navOpts.fromHistory;
   const cleanName = artistName.split(/\s*(?:x|X|&|ft\.?|feat\.?|con|,)\s*/i)[0].trim() || artistName.trim();
 
   state.previousMode = state.currentMode;
+  if (!fromHistory) pushNavState({ view: 'artist', artistName: cleanName });
 
   const artistDetailView = document.getElementById('artistDetailView');
   const artistHeroContent = document.getElementById('artistHeroContent');
@@ -3575,7 +3778,7 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
   if (videoIdMemoryCache.has(memKey)) {
     const cached = videoIdMemoryCache.get(memKey);
     const cachedDur = cached.scAudio?.duration || 0;
-    const durConflict = callerDur > 30 && callerDur !== 180 && cachedDur > 30 && Math.abs(cachedDur - callerDur) > 6;
+    const durConflict = callerDur > 30 && cachedDur > 30 && Math.abs(cachedDur - callerDur) > 6;
     const scFresh = cached.scAudio && (!cached.scTs || (Date.now() - cached.scTs < SC_CACHE_TTL_MS));
     if (!durConflict) {
       if (!resolvedVid) resolvedVid = cached.videoId;
@@ -3586,7 +3789,7 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
   } else if (videoIdMemoryCache.has(rawMemKey)) {
     const cached = videoIdMemoryCache.get(rawMemKey);
     const cachedDur = cached.scAudio?.duration || 0;
-    const durConflict = callerDur > 30 && callerDur !== 180 && cachedDur > 30 && Math.abs(cachedDur - callerDur) > 6;
+    const durConflict = callerDur > 30 && cachedDur > 30 && Math.abs(cachedDur - callerDur) > 6;
     const scFresh = cached.scAudio && (!cached.scTs || (Date.now() - cached.scTs < SC_CACHE_TTL_MS));
     if (!durConflict) {
       if (!resolvedVid) resolvedVid = cached.videoId;
@@ -3599,7 +3802,7 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
     const normTitle = (title || '').trim().toLowerCase().replace(/\s*[\(\[].*?[\)\]]/gi, '').trim();
     const plMatch = state.userPlaylist.find(t => t.title && t.title.trim().toLowerCase().replace(/\s*[\(\[].*?[\)\]]/gi, '').trim() === normTitle);
     if (plMatch) {
-      const hasDurConflict = callerDur > 30 && callerDur !== 180 && plMatch.duration > 30 && plMatch.duration !== 180 && Math.abs(plMatch.duration - callerDur) > 6;
+      const hasDurConflict = callerDur > 30 && plMatch.duration > 30 && Math.abs(plMatch.duration - callerDur) > 6;
       if (!hasDurConflict) {
         if (!resolvedVid && (plMatch.videoId || plMatch.video_id)) resolvedVid = plMatch.videoId || plMatch.video_id;
         const plScFresh = plMatch.scAudio && plMatch.scTs && (Date.now() - plMatch.scTs < SC_CACHE_TTL_MS);
@@ -3608,7 +3811,7 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
     }
   }
   if (!resolvedVid && isSameTrack && state.currentTrack && state.currentTrack.videoId) {
-    const curConflict = callerDur > 30 && callerDur !== 180 && state.currentTrack.duration > 30 && Math.abs(state.currentTrack.duration - callerDur) > 6;
+    const curConflict = callerDur > 30 && state.currentTrack.duration > 30 && Math.abs(state.currentTrack.duration - callerDur) > 6;
     if (!curConflict) resolvedVid = state.currentTrack.videoId;
   }
 
@@ -3720,10 +3923,22 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
         state.currentTrack.videoId = data.videoId;
         trackObj.videoId = data.videoId;
       }
+      state.currentTrack.videoTitle = data.videoTitle || '';
+      trackObj.videoTitle = data.videoTitle || '';
+      appleMusicState.lyricsTrackVideoTitle = data.videoTitle || '';
       state.currentTrack.alternativeVideoIds = Array.isArray(data.alternatives) ? [...data.alternatives] : [];
       if (data.scAudio) {
         trackObj.scAudio = data.scAudio;
         state.currentTrack.scAudio = data.scAudio;
+      }
+      const resolvedTrackDur = Number(data.scAudio?.duration || data.duration || 0);
+      if (resolvedTrackDur > 30 && (!trackObj.duration || trackObj.duration <= 30)) {
+        trackObj.duration = resolvedTrackDur;
+        state.currentTrack.duration = resolvedTrackDur;
+        totalTimeLabel.innerText = formatTime(resolvedTrackDur);
+      }
+      if (resolvedTrackDur > 30 && appleMusicState.lyricsMetaDur > 30 && Math.abs(resolvedTrackDur - appleMusicState.lyricsMetaDur) >= 6) {
+        fetchAppleMusicLyrics(state.currentTrack.artist, state.currentTrack.title, resolvedTrackDur);
       }
       videoIdMemoryCache.set(memKey, {
         videoId: data.videoId || null,
@@ -3742,7 +3957,7 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
             pItem.video_id = data.videoId;
           }
           const resolvedDur = data.scAudio?.duration || data.duration || 0;
-          if (resolvedDur > 30 && (!pItem.duration || pItem.duration === 180 || pItem.duration === 0)) {
+          if (resolvedDur > 30 && (!pItem.duration || pItem.duration <= 30)) {
             pItem.duration = resolvedDur;
             trackObj.duration = resolvedDur;
             totalTimeLabel.innerText = formatTime(resolvedDur);
@@ -5908,14 +6123,16 @@ function updateClockIndicator() {
   amClockTime.innerText = `${hours}:${minutes}`;
 }
 
-function openAppleMusicModal() {
+function openAppleMusicModal(navOpts = {}) {
   if (!appleMusicModal) return;
   if (!state.currentTrack) {
     showToast('⚠️ Reproduce primero una canción para abrir la interfaz Apple Music.');
     return;
   }
 
+  const fromHistory = !!navOpts.fromHistory;
   appleMusicState.isOpen = true;
+  if (!fromHistory) pushNavState({ view: 'player' });
   appleMusicModal.classList.remove('hidden');
   appleMusicModal.classList.toggle('am-pointer-inside', appleMusicModal.matches(':hover'));
   document.body.style.overflow = 'hidden';
@@ -5946,12 +6163,14 @@ function openAppleMusicModal() {
     : (state.audio ? (state.audio.duration || state.currentTrack.duration || 0) : (state.currentTrack.duration || 0));
   updateAppleMusicProgress(cur, dur);
   resumeMotionArtworkAndEdges();
+  if (appleMusicState.activeTab === 'lyrics') startLyricsSyncTicker();
 }
 
-function closeAppleMusicModal() {
+function closeAppleMusicModal(navOpts = {}) {
   if (!appleMusicModal) return;
   closeMoreMenu();
   stopAmbientCanvasLoop();
+  stopLyricsSyncTicker();
   appleMusicState.isOpen = false;
   appleMusicModal.classList.add('hidden');
   appleMusicModal.classList.remove('am-pointer-inside');
@@ -5961,6 +6180,7 @@ function closeAppleMusicModal() {
 function switchAppleMusicTab(tab) {
   appleMusicState.activeTab = tab;
   if (tab === 'cover') {
+    stopLyricsSyncTicker();
     if (btnAmTabCover) btnAmTabCover.classList.add('active');
     if (btnAmTabLyrics) btnAmTabLyrics.classList.remove('active');
     if (amCoverSection) amCoverSection.classList.remove('hidden');
@@ -5980,6 +6200,7 @@ function switchAppleMusicTab(tab) {
       const activeEl = appleMusicState.lyrics[appleMusicState.activeLyricIndex].el;
       amLyricsContainer.scrollTo({ top: Math.max(0, activeEl.offsetTop - amLyricsContainer.clientHeight / 2 + activeEl.offsetHeight / 2), behavior: 'instant' });
     }
+    startLyricsSyncTicker();
   }
 }
 
@@ -6006,6 +6227,8 @@ function updateAppleMusicTrackInfo(track, options = {}) {
     appleMusicState.trackKey = trackKey;
     appleMusicState.currentMotion = null;
     appleMusicState.lyrics = [];
+    appleMusicState.lyricsMetaDur = 0;
+    appleMusicState.lyricsTrackVideoTitle = track.videoTitle || '';
     appleMusicState.activeLyricIndex = -1;
     resetMotionArtworkUI();
     fetchAppleMusicLyrics(track.artist, track.title, track.duration || 0);
@@ -6100,13 +6323,16 @@ function seekToTimestamp(targetTime) {
 
 async function fetchLyricsDataFast(artist, title, duration = 0) {
   const cleanTitle = (title || '')
-    .replace(/\s*[\(\[](?:Official|Video|Audio|Visualizer|Lyric|Letra|Explicit|Version|En Vivo|Live).*?[\)\]]/gi, '')
+    .replace(/\s*[\(\[](?:Official|Video|Audio|Visualizer|Lyric|Letra|Explicit|Version|Radio Version|Original|En Vivo|Live|uy_como|premium_remix|sirena_besarico_costeña).*?[\)\]]/gi, '')
     .replace(/\s*-\s*(?:Official|Video|Visualizer).*$/gi, '')
+    .replace(/\.{2,}/g, ' ')
     .replace(/\s*feat\..*$/gi, '')
+    .replace(/\s+/g, ' ')
     .trim();
   const cleanArtist = (artist || '').split(/\s*(?:,|&|\/|\bx\b|\bft\.?|\bfeat\.?)\s*/i)[0].trim();
+  const normArtistAscii = normalizeStr(cleanArtist);
   const targetDur = Math.round(Number(duration) || 0);
-  const cacheKey = `${normalizeStr(cleanArtist)}:::${normalizeStr(cleanTitle)}`;
+  const cacheKey = `${normArtistAscii}:::${normalizeStr(cleanTitle)}:::${targetDur > 30 ? targetDur : 0}`;
   if (lyricsMemoryCache.has(cacheKey)) {
     return lyricsMemoryCache.get(cacheKey);
   }
@@ -6118,7 +6344,7 @@ async function fetchLyricsDataFast(artist, title, duration = 0) {
     return lines.length >= 2 && (lines[1].time - lines[0].time) >= 7.5 && lines[0].time < 4;
   };
   try {
-    const durQuery = (targetDur > 30 && targetDur !== 180) ? `&duration=${encodeURIComponent(targetDur)}` : '';
+    const durQuery = targetDur > 30 ? `&duration=${encodeURIComponent(targetDur)}` : '';
     const getUrl = `https://lrclib.net/api/get?artist_name=${encodeURIComponent(cleanArtist)}&track_name=${encodeURIComponent(cleanTitle)}${durQuery}`;
     const res = await fetch(getUrl);
     if (res.ok) {
@@ -6131,46 +6357,57 @@ async function fetchLyricsDataFast(artist, title, duration = 0) {
     console.warn('LrcLib get error:', err.message);
   }
 
-  // Si no hay letra o la versión devuelta tiene un hueco de video oficial (>7.5s entre línea 1 y 2, caso Bad Bunny "No Te Hagas"), buscar versión de estudio exacta
-  if (!lyricsData || !lyricsData.syncedLyrics || hasIntroGapDefect(lyricsData.syncedLyrics)) {
-    try {
-      const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(cleanArtist + ' ' + cleanTitle)}`;
-      const sRes = await fetch(searchUrl);
-      if (sRes.ok) {
+  // Si no hay letra o la versión devuelta tiene hueco de intro (>7.5s) o desfase de duración (>6s), buscar versión de estudio exacta (probando también artista normalizado sin ø/tildes)
+  const getDurMismatch = lyricsData && targetDur > 30 && Number.isFinite(lyricsData.duration) && Math.abs(lyricsData.duration - targetDur) > 6;
+  if (!lyricsData || !lyricsData.syncedLyrics || hasIntroGapDefect(lyricsData.syncedLyrics) || getDurMismatch) {
+    const qCandidates = [`${cleanArtist} ${cleanTitle}`];
+    if (normArtistAscii && normArtistAscii !== cleanArtist.toLowerCase()) {
+      qCandidates.push(`${normArtistAscii} ${cleanTitle}`);
+    }
+    const shortTitle = cleanTitle.split(/\s+/).slice(0, 3).join(' ');
+    if (shortTitle && shortTitle !== cleanTitle) {
+      qCandidates.push(`${normArtistAscii || cleanArtist} ${shortTitle}`);
+    }
+    const normArt = normArtistAscii;
+    const normTit = normalizeStr(cleanTitle);
+    const wantsLive = /live|en vivo/i.test(title || '');
+    for (const sq of qCandidates) {
+      try {
+        const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(sq)}`;
+        const sRes = await fetch(searchUrl);
+        if (!sRes.ok) continue;
         const arr = await sRes.json();
         if (Array.isArray(arr) && arr.length > 0) {
-          const normArt = normalizeStr(cleanArtist);
-          const normTit = normalizeStr(cleanTitle);
-          const wantsLive = /live|en vivo/i.test(title || '');
           const scored = arr
             .filter(x => x && (x.syncedLyrics || x.plainLyrics))
             .map(x => {
               let sc = 0;
               const xa = normalizeStr(x.artistName || '');
               const xt = normalizeStr(x.trackName || '');
-              if (xa.includes(normArt) || normArt.includes(xa)) sc += 200;
+              if (xa.includes(normArt) || normArt.includes(xa) || xa.replace(/(.)\1+/g, '$1') === normArt.replace(/(.)\1+/g, '$1')) sc += 200;
               if (xt === normTit) sc += 200;
               else if (xt.includes(normTit) || normTit.includes(xt)) sc += 120;
-              if (x.syncedLyrics) sc += 150;
+              if (x.syncedLyrics) sc += 160;
               if (hasIntroGapDefect(x.syncedLyrics)) sc -= 180;
               if (!wantsLive && /live|en vivo|paused|karaoke|slowed/i.test(xt)) sc -= 350;
-              if (targetDur > 30 && targetDur !== 180 && Number.isFinite(x.duration)) {
+              if (targetDur > 30 && Number.isFinite(x.duration)) {
                 const diff = Math.abs(x.duration - targetDur);
-                if (diff <= 3) sc += 180;
-                else if (diff <= 8) sc += 100;
-                else if (diff <= 15) sc += 20;
-                else sc -= 200;
+                if (diff <= 3) sc += 260;
+                else if (diff <= 7) sc += 120;
+                else if (diff <= 12) sc += 20;
+                else sc -= 300;
               }
               return { x, sc };
             })
             .sort((a, b) => b.sc - a.sc);
-          if (scored[0]?.x && (!lyricsData || scored[0].sc > 300 || !hasIntroGapDefect(scored[0].x.syncedLyrics))) {
+          if (scored[0]?.x && (!lyricsData || getDurMismatch || scored[0].sc > 340 || !hasIntroGapDefect(scored[0].x.syncedLyrics))) {
             lyricsData = scored[0].x;
+            if (lyricsData.syncedLyrics && !hasIntroGapDefect(lyricsData.syncedLyrics)) break;
           }
         }
+      } catch (err) {
+        console.warn('LrcLib search error:', err.message);
       }
-    } catch (err) {
-      console.warn('LrcLib search error:', err.message);
     }
   }
 
@@ -6293,22 +6530,27 @@ function renderPlainLyrics(plainText) {
 function updateLyricsSync(currentTime) {
   if (!appleMusicState.lyrics || appleMusicState.lyrics.length === 0) return;
 
-  // Si estamos en un video musical de YouTube con intro/skit más largo que la pista de estudio (ej: 244s vs 233s = +11s), compensar el desfase automáticamente
+  // Compensar intro SOLO cuando está confirmado que YouTube reproduce un video musical con intro/skit (evita atrasar audios oficiales/Topic)
   let introOffset = 0;
   if ((state.playbackSource === 'full' || state.playbackSource === 'full_yt') && ytPlayer && typeof ytPlayer.getDuration === 'function') {
-    const ytDur = ytPlayer.getDuration() || 0;
-    const metaDur = appleMusicState.lyricsMetaDur || state.currentTrack?.duration || 0;
-    const firstLine = appleMusicState.lyrics[0]?.time ?? 0;
-    if (ytDur > 60 && metaDur > 60 && firstLine < 4) {
-      const diff = ytDur - metaDur;
-      if (diff >= 6 && diff <= 25) {
-        introOffset = diff;
+    const vTitle = appleMusicState.lyricsTrackVideoTitle || state.currentTrack?.videoTitle || '';
+    const isLikelyMusicVideo = /video oficial|official video|official music video|music video/i.test(vTitle)
+      && !/audio|lyric|letra|topic|visualizer/i.test(vTitle);
+    if (isLikelyMusicVideo) {
+      const ytDur = ytPlayer.getDuration() || 0;
+      const metaDur = appleMusicState.lyricsMetaDur || state.currentTrack?.duration || 0;
+      const firstLine = appleMusicState.lyrics[0]?.time ?? 0;
+      if (ytDur > 60 && metaDur > 60 && firstLine < 4) {
+        const diff = ytDur - metaDur;
+        if (diff >= 5 && diff <= 25) {
+          introOffset = diff;
+        }
       }
     }
   }
 
   let activeIdx = -1;
-  const offsetTime = Math.max(0, currentTime - introOffset + 0.2);
+  const offsetTime = Math.max(0, currentTime - introOffset + 0.12);
 
   for (let i = 0; i < appleMusicState.lyrics.length; i++) {
     if (offsetTime >= appleMusicState.lyrics[i].time) {
@@ -6719,7 +6961,7 @@ async function loadUserPlaylist() {
           cover: (srv.cover && !srv.cover.includes('b4bb0e181bbcaae7')) ? srv.cover : t.cover,
           videoId: (srv.title === 'No Te Hagas' && t.videoId === 'v6ymqJGcAtI' && srv.videoId) ? srv.videoId : (srv.videoId || srv.video_id || t.videoId || t.video_id),
           video_id: (srv.title === 'No Te Hagas' && t.video_id === 'v6ymqJGcAtI' && (srv.videoId || srv.video_id)) ? (srv.videoId || srv.video_id) : (srv.videoId || srv.video_id || t.videoId || t.video_id),
-          duration: (srv.duration && srv.duration > 30 && srv.duration !== 180 && (!t.duration || t.duration === 180 || (srv.title === 'No Te Hagas' && t.duration === 244))) ? srv.duration : ((t.duration && t.duration > 0) ? t.duration : (srv.duration || 0))
+          duration: (srv.duration && srv.duration > 30 && (!t.duration || t.duration <= 30 || (srv.title === 'No Te Hagas' && t.duration === 244))) ? srv.duration : ((t.duration && t.duration > 0) ? t.duration : (srv.duration || 0))
         });
         continue;
       }
@@ -6920,7 +7162,7 @@ function renderPlaylistTracklist() {
   let html = '';
   list.forEach((t, i) => {
     const isActive = i === state.activeCoverflowIndex;
-    const durationMin = (t.duration && t.duration > 0 && t.duration !== 180) ? formatTime(t.duration) : '--:--';
+    const durationMin = (t.duration && t.duration > 0) ? formatTime(t.duration) : '--:--';
     const trackKey = getTrackKey(t);
     const isSelected = state.selectedTracks.has(trackKey);
     html += `

@@ -1,6 +1,6 @@
 {
   "name": "vice-music",
-  "version": "9.0.6",
+  "version": "9.0.7",
   "description": "VICE MUSIC // GTA VI Leonida Lossless Hub",
   "main": "server.mjs",
   "type": "module",

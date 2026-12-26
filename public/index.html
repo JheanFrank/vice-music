@@ -66,7 +66,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,400;0,700;0,900;1,900&family=Orbitron:wght@600;900&family=Plus+Jakarta+Sans:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=9060">
+  <link rel="stylesheet" href="style.css?v=9070">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
 </head>
 <body>
@@ -91,7 +91,7 @@
       <div class="brand-text">
         <div style="display: flex; align-items: center; gap: 0.6rem;">
           <h1 class="logo-title">VICE<span>MUSIC</span></h1>
-          <span class="version-badge" id="versionBadge" title="Versión de Vice Music">v9.0.6</span>
+          <span class="version-badge" id="versionBadge" title="Versión de Vice Music">v9.0.7</span>
         </div>
         <p class="tagline">LEONIDA STATE // FULL ALBUMS & LOSSLESS VAULT</p>
       </div>
@@ -592,7 +592,7 @@
 
         <div class="am-view-tabs">
           <button id="btnAmTabCover" class="am-tab-pill active">CARÁTULA</button>
-          <button id="btnAmTabLyrics" class="am-tab-pill">LETRAS</button>
+          <button id="btnAmTabLyrics" class="am-tab-pill">LETRA</button>
         </div>
       </header>
 
@@ -621,7 +621,13 @@
         <!-- Vista 2: Letras de Canciones Sincronizadas (Live Lyrics) -->
         <div class="am-lyrics-section hidden" id="amLyricsSection">
           <div class="am-lyrics-header">
-            <h3>LETRA</h3>
+            <div class="am-lyrics-track-mini">
+              <img id="amLyricsTrackCover" class="am-lyrics-mini-cover" src="https://via.placeholder.com/80/1a0933/ff2a85?text=VI" alt="">
+              <div class="am-lyrics-mini-meta">
+                <span id="amLyricsTrackTitle" class="am-lyrics-mini-title">Selecciona una pista</span>
+                <span id="amLyricsTrackArtist" class="am-lyrics-mini-artist">Vice Music</span>
+              </div>
+            </div>
             <div class="am-lyrics-controls">
               <div class="am-lyrics-offset-group" title="Ajustar sincronización de letra">
                 <button type="button" id="amLyricsOffsetMinus" class="am-offset-btn" title="Adelantar letra 0.5 s">−0.5s</button>
@@ -882,6 +888,6 @@
   <audio id="audioElementB" preload="auto" playsinline webkit-playsinline></audio>
   
   <script src="https://www.youtube.com/iframe_api"></script>
-  <script src="app.js?v=9060"></script>
+  <script src="app.js?v=9070"></script>
 </body>
 </html>

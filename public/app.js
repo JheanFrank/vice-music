@@ -3253,6 +3253,8 @@ function applyEnrichedCreditsToUi(track, fullCredits) {
       state.currentTrack.artist = fullCredits;
       if (playerArtist) playerArtist.innerHTML = formatArtistPills(fullCredits);
       if (amTrackArtist) amTrackArtist.innerHTML = formatArtistPills(fullCredits);
+      const lyrArtEl = document.getElementById('amLyricsTrackArtist');
+      if (lyrArtEl) lyrArtEl.textContent = fullCredits.replace(/\s+x\s+/gi, ', ');
       updateMediaSession(state.currentTrack);
     }
   }
@@ -4396,6 +4398,8 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
         state.currentTrack.artist = cleanResolved;
         playerArtist.innerHTML = formatArtistPills(cleanResolved);
         if (amTrackArtist) amTrackArtist.innerHTML = formatArtistPills(cleanResolved);
+        const lyrArtEl = document.getElementById('amLyricsTrackArtist');
+        if (lyrArtEl) lyrArtEl.textContent = cleanResolved.replace(/\s+x\s+/gi, ', ');
         updateMediaSession(state.currentTrack);
       }
     }
@@ -6758,6 +6762,12 @@ function updateAppleMusicTrackInfo(track, options = {}) {
   const coverUrl = track.cover || (state.currentAlbum && state.currentAlbum.coverXl) || 'https://via.placeholder.com/500/1a0933/ff2a85?text=VI';
 
   if (amCoverImg && amCoverImg.src !== coverUrl) amCoverImg.src = coverUrl;
+  const lyrMiniCover = document.getElementById('amLyricsTrackCover');
+  const lyrMiniTitle = document.getElementById('amLyricsTrackTitle');
+  const lyrMiniArtist = document.getElementById('amLyricsTrackArtist');
+  if (lyrMiniCover && lyrMiniCover.src !== coverUrl) lyrMiniCover.src = coverUrl;
+  if (lyrMiniTitle) lyrMiniTitle.textContent = track.title || 'Pista de Audio';
+  if (lyrMiniArtist) lyrMiniArtist.textContent = (displayArt || 'Artista').replace(/\s+x\s+/gi, ', ');
   if (amCoverGlow) {
     amCoverGlow.style.backgroundImage = `url('${coverUrl}')`;
   }

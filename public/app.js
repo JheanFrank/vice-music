@@ -2645,15 +2645,25 @@ async function enrichPlaylistAlbumMetaInBackground(list) {
       const meta = await resolveTrackAlbumMeta(t);
       if (!meta || state.currentMode !== 'playlist') return;
       const cell = document.querySelector(`#playlistTracklist .playlist-row[data-index="${idx}"] .pl-col-album`);
-      if (cell) {
-        if (meta.nbTracks > 1 && meta.id) {
+      const mobileChip = document.querySelector(`#playlistTracklist .playlist-row[data-index="${idx}"] .pl-mobile-album-chip`);
+      if (meta.nbTracks > 1 && meta.id) {
+        t.albumId = meta.id;
+        t.albumNbTracks = meta.nbTracks;
+        if (cell) {
           cell.classList.add('album-clickable');
           cell.title = 'Ver álbum completo';
-          t.albumId = meta.id;
-          t.albumNbTracks = meta.nbTracks;
-        } else {
+        }
+        if (mobileChip) {
+          mobileChip.textContent = `💿 ${meta.title || t.album || 'Álbum'} ›`;
+          mobileChip.classList.remove('hidden');
+        }
+      } else {
+        if (cell) {
           cell.classList.remove('album-clickable');
           cell.removeAttribute('title');
+        }
+        if (mobileChip) {
+          mobileChip.classList.add('hidden');
         }
       }
     }));
@@ -7746,6 +7756,7 @@ function renderPlaylistTracklist() {
         <div class="pl-col-meta">
           <span class="pl-title">${escapeHtml(t.title)}</span>
           <span class="pl-artist pl-track-artist">${formatArtistPills(getDisplayArtist(t))}</span>
+          <button type="button" class="pl-mobile-album-chip${(getCachedTrackAlbumMeta(t)?.nbTracks > 1 && getCachedTrackAlbumMeta(t)?.id) ? '' : ' hidden'}" data-index="${i}" title="Ver álbum completo">💿 ${escapeHtml(getCachedTrackAlbumMeta(t)?.title || t.album || 'Álbum')} ›</button>
         </div>
         <div class="pl-col-album${(getCachedTrackAlbumMeta(t)?.nbTracks > 1 && getCachedTrackAlbumMeta(t)?.id) ? ' album-clickable' : ''}" data-artist="${escapeHtml(t.artist)}" data-album="${escapeHtml(t.album || 'Single')}"${(getCachedTrackAlbumMeta(t)?.nbTracks > 1 && getCachedTrackAlbumMeta(t)?.id) ? ' title="Ver álbum completo"' : ''}>${escapeHtml(t.album || 'Single')}</div>
         <div class="pl-col-duration">${durationMin}</div>
@@ -7785,6 +7796,17 @@ function renderPlaylistTracklist() {
       e.stopPropagation();
       const artist = el.getAttribute('data-artist');
       if (artist) openArtistProfile(artist);
+    });
+  });
+
+  // Clic en chip compacto de álbum en móvil (solo visible cuando nb_tracks > 1)
+  container.querySelectorAll('.pl-mobile-album-chip').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const idx = parseInt(btn.getAttribute('data-index') || '-1', 10);
+      const rowTrack = (!isNaN(idx) && state.userPlaylist && state.userPlaylist[idx]) ? state.userPlaylist[idx] : null;
+      if (rowTrack) openAlbumForTrack(rowTrack);
     });
   });
 

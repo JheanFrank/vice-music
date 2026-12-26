@@ -3648,40 +3648,54 @@ body {
 
 .am-album {
   font-family: var(--font-body), -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.62);
-  letter-spacing: 0.6px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.9);
+  letter-spacing: 0.55px;
   text-transform: uppercase;
-  margin: 0.25rem 0 0.2rem 0;
+  margin: 0.25rem 0 0.15rem 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 92%;
-  padding: 0.16rem 0.6rem;
+  padding: 0.2rem 0.7rem;
   border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   cursor: pointer;
-  transition: color 0.2s ease, background-color 0.2s ease;
+  transition: color 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
 }
 
-.am-album:not(.is-single):hover {
+.am-album:not(.is-single)::after {
+  content: " ›";
+  font-size: 0.95em;
+  opacity: 0.88;
+}
+
+.am-album:not(.is-single):hover,
+.am-album:not(.is-single):active {
   color: #ffffff;
-  background: rgba(255, 255, 255, 0.12);
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.42);
 }
 
 .am-album.is-single {
   cursor: default !important;
   pointer-events: none !important;
   text-decoration: none !important;
-  opacity: 0.72;
+  background: transparent !important;
+  border-color: transparent !important;
+  padding: 0.12rem 0.35rem !important;
+  color: rgba(255, 255, 255, 0.56) !important;
+  font-weight: 600 !important;
+  opacity: 0.85;
 }
 
 .apple-music-modal.has-motion-fullscreen .am-album.is-single {
   background: transparent !important;
   border-color: transparent !important;
   padding: 0.12rem 0.35rem !important;
+  color: rgba(255, 255, 255, 0.62) !important;
 }
 
 /* FOOTER CON CONTROLES INFERIORES */
@@ -7231,6 +7245,35 @@ body {
   #tabPlaylist #playlistBadgeCount {
     font-size: 0.5rem !important;
     padding: 0.05rem 0.22rem !important;
+  }
+}
+
+.pl-mobile-album-chip {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .pl-mobile-album-chip:not(.hidden) {
+    display: inline-flex !important;
+    align-items: center;
+    gap: 0.22rem;
+    margin-top: 0.2rem;
+    max-width: 100%;
+    padding: 0.12rem 0.45rem;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 240, 255, 0.34);
+    background: rgba(0, 240, 255, 0.08);
+    color: rgba(220, 248, 255, 0.92);
+    font-size: 0.63rem;
+    font-weight: 700;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+  .pl-mobile-album-chip:active {
+    background: rgba(0, 240, 255, 0.22);
   }
 }
 

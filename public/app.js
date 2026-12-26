@@ -6565,10 +6565,16 @@ async function loadHomeContent() {
       console.warn('Backend top-colombia no respondió, intentando JSONP:', e.message);
     }
 
+    const formatCountryTitle = (str) => String(str || 'Colombia')
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((w, i) => (i > 0 && /^(de|del|la|las|los|y|e)$/.test(w)) ? w : (w.charAt(0).toUpperCase() + w.slice(1)))
+      .join(' ');
     const countrySpan = document.getElementById('homeCountryName');
     const artCountrySpan = document.getElementById('homeArtistsCountryName');
     const albCountrySpan = document.getElementById('homeAlbumsCountryName');
-    if (countrySpan) countrySpan.textContent = countryName;
+    if (countrySpan) countrySpan.textContent = formatCountryTitle(countryName);
     if (artCountrySpan) artCountrySpan.textContent = countryName;
     if (albCountrySpan) albCountrySpan.textContent = countryName;
 

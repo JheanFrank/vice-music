@@ -2476,13 +2476,16 @@ body {
 }
 
 .home-hero-banner {
-  background: linear-gradient(135deg, rgba(255, 42, 133, 0.14), rgba(0, 240, 255, 0.1), rgba(157, 0, 255, 0.18));
-  border: 1px solid rgba(255, 42, 133, 0.35);
-  border-radius: 18px;
-  padding: 1.35rem 2rem;
+  background: linear-gradient(90deg, rgba(255, 42, 133, 0.12), rgba(157, 0, 255, 0.1) 55%, rgba(0, 240, 255, 0.08));
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 14px;
+  padding: 0.9rem 1.35rem;
   position: relative;
   overflow: hidden;
-  box-shadow: 0 10px 35px rgba(0, 0, 0, 0.45), inset 0 0 20px rgba(255, 42, 133, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
 }
 
 .home-hero-badge {
@@ -2503,15 +2506,32 @@ body {
 }
 
 .home-hero-title {
-  font-family: var(--font-logo);
-  font-size: 2.15rem;
-  font-weight: 900;
-  font-style: italic;
-  letter-spacing: 1.8px;
-  background: linear-gradient(90deg, #ffffff, var(--vice-pink), var(--vice-cyan));
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
+  font-family: var(--font-body), -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+  font-size: clamp(1.18rem, 2.2vw, 1.48rem);
+  font-weight: 800;
+  font-style: normal;
+  letter-spacing: -0.25px;
+  line-height: 1.2;
+  color: #ffffff;
+  background: none;
+  -webkit-text-fill-color: #ffffff;
   margin: 0;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0.48rem;
+  white-space: nowrap;
+}
+
+.home-title-sep {
+  color: rgba(255, 255, 255, 0.32);
+  font-weight: 400;
+}
+
+.home-title-country {
+  color: #ffb800;
+  -webkit-text-fill-color: #ffb800;
+  font-weight: 800;
 }
 
 .home-hero-subtitle {
@@ -2939,10 +2959,13 @@ body {
 
 @media (max-width: 600px) {
   .home-hero-banner {
-    padding: 1.4rem 1.2rem;
+    padding: 0.72rem 0.95rem;
+    border-radius: 12px;
   }
   .home-hero-title {
-    font-size: 1.7rem;
+    font-size: clamp(0.95rem, 4.1vw, 1.12rem);
+    gap: 0.38rem;
+    letter-spacing: -0.2px;
   }
   .ranking-header {
     grid-template-columns: 32px 1fr 100px;
@@ -6013,7 +6036,6 @@ body {
 
   /* 2. Corrección de degradados en Safari iOS: Texto blanco sólido y nítido (Cero cajas rojas/negras) */
   .hero-title,
-  .home-hero-title,
   .playlist-hero-title {
     color: #ffffff !important;
     -webkit-text-fill-color: #ffffff !important;
@@ -6036,7 +6058,13 @@ body {
     margin-left: 3px !important;
     text-shadow: 0 0 12px rgba(255, 42, 133, 0.7) !important;
   }
-  .home-hero-banner,
+  .home-hero-banner {
+    padding: 0.72rem 0.95rem !important;
+    margin: 0.55rem 0 0.7rem !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+    border-radius: 12px !important;
+  }
   .playlist-hero-banner {
     padding: 1.2rem 1rem !important;
     margin: 0.8rem 0 !important;

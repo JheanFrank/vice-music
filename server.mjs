@@ -1987,7 +1987,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '9.0.9', status: 'online', engine: 'Vice Music 3D Coverflow + Varied Colombia Discovery for Albums & Tracks' }));
+      return res.end(JSON.stringify({ version: '9.1.0', status: 'online', engine: 'Vice Music 3D Coverflow + Clean Tendencias Musicales | Colombia Header & Varied Discovery' }));
     }
 
     // 0.0005 METADATOS DE ÁLBUM (Nb Tracks real desde servidor, inmune a bloqueo JSONP en Brave móvil)

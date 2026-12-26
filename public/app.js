@@ -1605,9 +1605,11 @@ function setupEventListeners() {
   const btnBackFromArtist = document.getElementById('btnBackFromArtist');
   if (btnBackFromArtist) {
     btnBackFromArtist.addEventListener('click', () => {
-      const fallback = (state.previousMode === 'albums' || state.previousMode === 'tracks')
-        ? { view: 'search', mode: state.previousMode, query: lastSearchQueryNav || searchInput.value.trim() || 'Blessd' }
-        : { view: 'home' };
+      const fallback = state.previousMode === 'playlist'
+        ? { view: 'playlist' }
+        : ((state.previousMode === 'albums' || state.previousMode === 'tracks')
+          ? { view: 'search', mode: state.previousMode, query: lastSearchQueryNav || searchInput.value.trim() || 'Blessd' }
+          : { view: 'home' });
       navigateBackOr(fallback);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
@@ -2041,6 +2043,9 @@ function setupEventListeners() {
 
 function switchViewMode(mode, navOpts = {}) {
   const fromHistory = !!navOpts.fromHistory;
+  if (appleMusicState.isOpen && !fromHistory) {
+    closeAppleMusicModal({ fromHistory: true });
+  }
   state.currentMode = mode;
   albumDetailView.classList.add('hidden');
   const artistDetailView = document.getElementById('artistDetailView');
@@ -2109,6 +2114,9 @@ function switchViewMode(mode, navOpts = {}) {
 async function performSearch(query, navOpts = {}) {
   if (!query || !query.trim()) return;
   const fromHistory = !!navOpts.fromHistory;
+  if (appleMusicState.isOpen && !fromHistory) {
+    closeAppleMusicModal({ fromHistory: true });
+  }
   const cleanQ = query.trim();
   lastSearchQueryNav = cleanQ;
 
@@ -2378,6 +2386,9 @@ function renderAlbums(albums) {
 // Abrir Vista Detallada del Álbum con TODAS sus canciones y DESCARGA COMPLETA
 async function openAlbumDetail(albumId, navOpts = {}) {
   const fromHistory = !!navOpts.fromHistory;
+  if (appleMusicState.isOpen && !fromHistory) {
+    closeAppleMusicModal({ fromHistory: true });
+  }
   state.previousMode = state.currentMode || 'album_detail';
   if (!fromHistory) pushNavState({ view: 'album', albumId: String(albumId) });
   const artistDetailView = document.getElementById('artistDetailView');
@@ -2817,9 +2828,154 @@ function getFullArtistCredits(artist, title) {
   return fullArtist;
 }
 
+// ========================================================
+// ENRIQUECIMIENTO UNIVERSAL DE COLABORADORES (REMIXES Y FEATS)
+// ========================================================
+const CREDITS_CACHE_KEY = 'vice_artist_credits_v1';
+const artistCreditsMemoryCache = new Map();
+const artistCreditsCheckedKeys = new Set();
+const artistCreditsInflight = new Map();
+
+try {
+  const rawCredits = JSON.parse(localStorage.getItem(CREDITS_CACHE_KEY) || '{}');
+  if (rawCredits && typeof rawCredits === 'object') {
+    for (const [k, v] of Object.entries(rawCredits)) {
+      if (v && typeof v === 'string') artistCreditsMemoryCache.set(k, v);
+    }
+  }
+} catch (_) {}
+
+function hasMultiArtists(artistStr) {
+  return /\s+(?:x|X|&|ft\.?|feat\.?|con)\s+|[,&]|\/|\bft\.|\bfeat\./i.test(artistStr || '');
+}
+
+function getCreditsCacheKey(artist, title) {
+  const primary = (artist || '').split(/\s+(?:x|X|&|ft\.?|feat\.?|con)\s+|\s*[,&]\s*/i)[0].trim();
+  const cleanTit = (title || '').replace(/\s*[\(\[](?:Official|Video|Audio|Visualizer|Lyric|Letra|Explicit).*?[\)\]]/gi, '').trim();
+  return `${normalizeStr(primary)}:::${normalizeStr(cleanTit)}`;
+}
+
+function saveArtistCredits(rawArtist, title, resolvedArtist) {
+  if (!resolvedArtist || !hasMultiArtists(resolvedArtist)) return;
+  const k = getCreditsCacheKey(rawArtist, title);
+  if (!k || k === ':::') return;
+  artistCreditsMemoryCache.set(k, resolvedArtist.trim());
+  try {
+    const entries = Array.from(artistCreditsMemoryCache.entries()).slice(-300);
+    localStorage.setItem(CREDITS_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch (_) {}
+}
+
+function getDisplayArtist(track) {
+  if (!track) return '';
+  const base = track.artist || '';
+  if (hasMultiArtists(base)) return base;
+  const cached = artistCreditsMemoryCache.get(getCreditsCacheKey(base, track.title || ''));
+  return (cached && hasMultiArtists(cached)) ? cached : base;
+}
+
+async function enrichTrackArtistsAsync(track) {
+  if (!track || !track.title || !track.artist) return null;
+  if (hasMultiArtists(track.artist)) return track.artist;
+
+  const k = getCreditsCacheKey(track.artist, track.title);
+  if (artistCreditsMemoryCache.has(k)) {
+    const hit = artistCreditsMemoryCache.get(k);
+    applyEnrichedCreditsToUi(track, hit);
+    return hit;
+  }
+  if (artistCreditsCheckedKeys.has(k)) return null;
+  if (artistCreditsInflight.has(k)) return artistCreditsInflight.get(k);
+
+  const work = (async () => {
+    try {
+      const cleanTit = (track.title || '').replace(/\s*[\(\[](?:Official|Video|Audio|Visualizer|Lyric|Letra|Explicit).*?[\)\]]/gi, '').trim();
+      const sRes = await fetchDeezerJsonp(`/search?q=${encodeURIComponent(`${track.artist} ${cleanTit}`.trim())}&limit=5`);
+      const list = Array.isArray(sRes?.data) ? sRes.data : [];
+      if (list.length === 0) {
+        artistCreditsCheckedKeys.add(k);
+        return null;
+      }
+      const normTit = normalizeStr(cleanTit).replace(/\s*[\(\[].*?[\)\]]/g, '').trim();
+      const normArt = normalizeStr(track.artist);
+      const wantsRemix = /remix|rmx/i.test(track.title);
+      const best = list.find(d => {
+        const dt = normalizeStr(d.title || '');
+        const da = normalizeStr(d.artist?.name || '');
+        const artOk = da.includes(normArt) || normArt.includes(da);
+        const titBase = dt.replace(/\s*[\(\[].*?[\)\]]/g, '').trim();
+        const titOk = titBase === normTit || titBase.includes(normTit) || normTit.includes(titBase);
+        if (!artOk || !titOk) return false;
+        if (wantsRemix && !/remix|rmx/i.test(dt)) return false;
+        if (track.duration > 30 && d.duration > 30 && Math.abs(d.duration - track.duration) > 15) return false;
+        return true;
+      }) || list[0];
+      if (!best || !best.id) {
+        artistCreditsCheckedKeys.add(k);
+        return null;
+      }
+      const trk = await fetchDeezerJsonp(`/track/${best.id}`);
+      const contribs = Array.isArray(trk?.contributors)
+        ? trk.contributors.filter(c => !c.role || /main|featured/i.test(c.role)).map(c => (c.name || '').trim()).filter(Boolean)
+        : [];
+      const uniqueContribs = [];
+      const seenC = new Set();
+      for (const cn of contribs) {
+        const nc = normalizeStr(cn);
+        if (nc && !seenC.has(nc)) {
+          seenC.add(nc);
+          uniqueContribs.push(cn);
+        }
+      }
+      artistCreditsCheckedKeys.add(k);
+      if (uniqueContribs.length > 1) {
+        const fullCredits = uniqueContribs.join(' x ');
+        saveArtistCredits(track.artist, track.title, fullCredits);
+        applyEnrichedCreditsToUi(track, fullCredits);
+        return fullCredits;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      artistCreditsInflight.delete(k);
+    }
+  })();
+
+  artistCreditsInflight.set(k, work);
+  return work;
+}
+
+function applyEnrichedCreditsToUi(track, fullCredits) {
+  if (!track || !fullCredits || !hasMultiArtists(fullCredits)) return;
+  const k = getCreditsCacheKey(track.artist, track.title);
+  if (state.currentTrack && getCreditsCacheKey(state.currentTrack.artist, state.currentTrack.title) === k) {
+    if (normalizeStr(state.currentTrack.artist) !== normalizeStr(fullCredits)) {
+      state.currentTrack.artist = fullCredits;
+      if (playerArtist) playerArtist.innerHTML = formatArtistPills(fullCredits);
+      if (amTrackArtist) amTrackArtist.innerHTML = formatArtistPills(fullCredits);
+      updateMediaSession(state.currentTrack);
+    }
+  }
+  if (state.currentMode === 'playlist' && state.userPlaylist?.some(p => getCreditsCacheKey(p.artist, p.title) === k)) {
+    clearTimeout(applyEnrichedCreditsToUi._plTimer);
+    applyEnrichedCreditsToUi._plTimer = setTimeout(() => {
+      if (state.currentMode === 'playlist') renderPlaylistTracklist();
+    }, 120);
+  }
+}
+
+async function enrichPlaylistCreditsInBackground(list) {
+  if (!Array.isArray(list) || list.length === 0) return;
+  const missing = list.filter(t => t && t.title && t.artist && !hasMultiArtists(getDisplayArtist(t)) && !artistCreditsCheckedKeys.has(getCreditsCacheKey(t.artist, t.title)));
+  for (let i = 0; i < missing.length; i += 4) {
+    await Promise.all(missing.slice(i, i + 4).map(t => enrichTrackArtistsAsync(t).catch(() => null)));
+  }
+}
+
 function formatArtistPills(artistString) {
   if (!artistString) return '';
-  const rawParts = artistString.split(/\s*(?:&amp;|&|,|\/|\\|[xX]|\bft\.?|\bfeat\.?|\bcon\b)\s*/i);
+  const rawParts = artistString.split(/\s*(?:&amp;|&|,|\/|\\|\bft\.?|\bfeat\.?|\bcon\b)\s*|\s+[xX]\s+/i);
   const seen = new Set();
   const validPills = [];
 
@@ -2857,7 +3013,11 @@ document.addEventListener('click', (e) => {
 async function openArtistProfile(artistName, navOpts = {}) {
   if (!artistName) return;
   const fromHistory = !!navOpts.fromHistory;
-  const cleanName = artistName.split(/\s*(?:x|X|&|ft\.?|feat\.?|con|,)\s*/i)[0].trim() || artistName.trim();
+  // Cerrar el reproductor fullscreen si estaba abierto para que el perfil sea visible de inmediato
+  if (appleMusicState.isOpen && !fromHistory) {
+    closeAppleMusicModal({ fromHistory: true });
+  }
+  const cleanName = artistName.split(/\s+(?:x|X|&|ft\.?|feat\.?|con)\s+|\s*[,&]\s*/i)[0].trim() || artistName.trim();
 
   state.previousMode = state.currentMode;
   if (!fromHistory) pushNavState({ view: 'artist', artistName: cleanName });
@@ -2865,10 +3025,12 @@ async function openArtistProfile(artistName, navOpts = {}) {
   const artistDetailView = document.getElementById('artistDetailView');
   const artistHeroContent = document.getElementById('artistHeroContent');
   const artistContentContainer = document.getElementById('artistContentContainer');
+  const playlistSection = document.getElementById('playlistSection');
 
   if (homeSection) homeSection.classList.add('hidden');
   if (catalogSection) catalogSection.classList.add('hidden');
   if (albumDetailView) albumDetailView.classList.add('hidden');
+  if (playlistSection) playlistSection.classList.add('hidden');
   if (artistDetailView) artistDetailView.classList.remove('hidden');
 
   window.scrollTo({ top: 120, behavior: 'smooth' });
@@ -3908,8 +4070,9 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
       return;
     }
 
-    if (data.resolvedArtist && (data.resolvedArtist.includes('&') || data.resolvedArtist.includes('x') || data.resolvedArtist.includes('X') || data.resolvedArtist.includes('feat') || data.resolvedArtist.includes(','))) {
+    if (data.resolvedArtist && hasMultiArtists(data.resolvedArtist)) {
       const cleanResolved = data.resolvedArtist.trim();
+      saveArtistCredits(artist, title, cleanResolved);
       if (normalizeStr(cleanResolved) !== normalizeStr(state.currentTrack.artist)) {
         state.currentTrack.artist = cleanResolved;
         playerArtist.innerHTML = formatArtistPills(cleanResolved);
@@ -6207,9 +6370,16 @@ function switchAppleMusicTab(tab) {
 function updateAppleMusicTrackInfo(track, options = {}) {
   if (!track) return;
 
+  const displayArt = getDisplayArtist(track);
   if (amTrackTitle) amTrackTitle.innerText = track.title || 'Pista de Audio';
-  if (amTrackArtist) amTrackArtist.innerHTML = formatArtistPills(track.artist || 'Artista');
+  if (amTrackArtist) amTrackArtist.innerHTML = formatArtistPills(displayArt || 'Artista');
+  if (playerArtist && state.currentTrack && normalizeStr(state.currentTrack.title) === normalizeStr(track.title || '')) {
+    playerArtist.innerHTML = formatArtistPills(displayArt || 'Artista');
+  }
   if (amTrackAlbum) amTrackAlbum.innerText = track.album || (state.currentAlbum ? state.currentAlbum.title : 'Álbum Oficial');
+  if (!hasMultiArtists(displayArt)) {
+    enrichTrackArtistsAsync(track);
+  }
 
   const coverUrl = track.cover || (state.currentAlbum && state.currentAlbum.coverXl) || 'https://via.placeholder.com/500/1a0933/ff2a85?text=VI';
 
@@ -7033,6 +7203,7 @@ async function loadUserPlaylist() {
 
   renderCoverflow();
   renderPlaylistTracklist();
+  enrichPlaylistCreditsInBackground(state.userPlaylist);
   prewarmTrackVideoIds(state.userPlaylist);
 }
 
@@ -7179,7 +7350,7 @@ function renderPlaylistTracklist() {
         </div>
         <div class="pl-col-meta">
           <span class="pl-title">${escapeHtml(t.title)}</span>
-          <span class="pl-artist pl-track-artist">${formatArtistPills(t.artist)}</span>
+          <span class="pl-artist pl-track-artist">${formatArtistPills(getDisplayArtist(t))}</span>
         </div>
         <div class="pl-col-album album-clickable" data-artist="${escapeHtml(t.artist)}" data-album="${escapeHtml(t.album || 'Álbum Oficial')}" title="Buscar álbum oficial">${escapeHtml(t.album || 'Álbum Oficial')}</div>
         <div class="pl-col-duration">${durationMin}</div>

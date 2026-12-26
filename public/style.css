@@ -3595,13 +3595,17 @@ body {
 
 .am-title {
   font-family: var(--font-body), -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
-  font-size: clamp(1.4rem, 2.8vw, 1.85rem);
+  font-size: clamp(1.3rem, 2.5vw, 1.85rem);
   font-weight: 800;
   letter-spacing: -0.4px;
   color: #ffffff;
-  white-space: nowrap;
+  white-space: normal;
+  line-height: 1.15;
+  text-wrap: balance;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
   max-width: 100%;
   margin: 0;
   text-shadow: 0 2px 14px rgba(0, 0, 0, 0.7);
@@ -3609,12 +3613,15 @@ body {
 
 .am-artist {
   font-family: var(--font-body), -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-  font-size: 1.1rem;
+  font-size: 1.05rem;
   font-weight: 700;
   color: var(--vice-pink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.25rem 0.35rem;
   margin: 0;
   max-width: 100%;
   cursor: pointer;
@@ -3623,7 +3630,7 @@ body {
 
 .am-artist:hover {
   color: #ff55aa;
-  text-decoration: underline;
+  text-decoration: none;
 }
 
 .am-album {

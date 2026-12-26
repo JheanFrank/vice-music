@@ -1580,7 +1580,7 @@ function applyNavState(nav) {
       switchViewMode('playlist', { fromHistory: true });
     } else if (nav.view === 'search') {
       const targetMode = nav.mode === 'tracks' ? 'tracks' : 'albums';
-      const q = (nav.query || '').trim() || 'Blessd';
+      const q = (nav.query || '').trim();
       if (searchInput) searchInput.value = q;
       state.currentMode = targetMode;
       const playlistSection = document.getElementById('playlistSection');
@@ -1595,8 +1595,12 @@ function applyNavState(nav) {
       if (tabAlbums) tabAlbums.classList.toggle('active', targetMode === 'albums');
       if (tabTracks) tabTracks.classList.toggle('active', targetMode === 'tracks');
       if (catalogSection) catalogSection.classList.remove('hidden');
-      if (resultsTitle) resultsTitle.innerText = targetMode === 'albums' ? 'ÁLBUMES DISPONIBLES' : 'PISTAS IDENTIFICADAS';
-      performSearch(q, { fromHistory: true });
+      if (q) {
+        if (resultsTitle) resultsTitle.innerText = targetMode === 'albums' ? 'ÁLBUMES DISPONIBLES' : 'PISTAS IDENTIFICADAS';
+        performSearch(q, { fromHistory: true });
+      } else {
+        loadVariedColombiaDiscovery(targetMode, { fromHistory: true });
+      }
     } else if (nav.view === 'album' && nav.albumId) {
       openAlbumDetail(nav.albumId, { fromHistory: true });
     } else if (nav.view === 'artist' && nav.artistName) {
@@ -1692,7 +1696,7 @@ function setupEventListeners() {
     const fallback = state.currentMode === 'playlist'
       ? { view: 'playlist' }
       : (state.currentMode === 'albums' || state.currentMode === 'tracks'
-        ? { view: 'search', mode: state.currentMode, query: lastSearchQueryNav || searchInput.value.trim() || 'Blessd' }
+        ? { view: 'search', mode: state.currentMode, query: lastSearchQueryNav || searchInput.value.trim() || '' }
         : { view: 'home' });
     navigateBackOr(fallback);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1705,7 +1709,7 @@ function setupEventListeners() {
       const fallback = state.previousMode === 'playlist'
         ? { view: 'playlist' }
         : ((state.previousMode === 'albums' || state.previousMode === 'tracks')
-          ? { view: 'search', mode: state.previousMode, query: lastSearchQueryNav || searchInput.value.trim() || 'Blessd' }
+          ? { view: 'search', mode: state.previousMode, query: lastSearchQueryNav || searchInput.value.trim() || '' }
           : { view: 'home' });
       navigateBackOr(fallback);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2196,8 +2200,187 @@ function switchViewMode(mode, navOpts = {}) {
     resultsTitle.innerText = 'PISTAS IDENTIFICADAS';
   }
 
-  const query = searchInput.value.trim() || 'Blessd';
-  performSearch(query, { fromHistory });
+  const query = searchInput.value.trim();
+  if (query) {
+    performSearch(query, { fromHistory });
+  } else {
+    loadVariedColombiaDiscovery(mode, { fromHistory });
+  }
+}
+
+const VARIED_CO_ARTISTS = [
+  'KAROL G', 'Feid', 'Bad Bunny', 'Ryan Castro', 'Maluma',
+  'Anuel AA', 'Shakira', 'Blessd', 'J Balvin', 'Manuel Turizo',
+  'Beéle', 'Don Omar'
+];
+
+function shuffleArrayCopy(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function pickPrimaryArtistKey(artistStr) {
+  return normalizeStr((artistStr || '').split(/\s+(?:x|X|&|ft\.?|feat\.?|con)\s+|\s*[,&]\s*/i)[0] || artistStr || '');
+}
+
+let discoveryReqId = 0;
+async function loadVariedColombiaDiscovery(mode, navOpts = {}) {
+  const fromHistory = !!navOpts.fromHistory;
+  const targetMode = mode === 'tracks' ? 'tracks' : 'albums';
+  const reqId = ++discoveryReqId;
+  lastSearchQueryNav = '';
+  if (!fromHistory) {
+    pushNavState({ view: 'search', mode: targetMode, query: '' });
+  }
+
+  const countryLabel = (state.homeCountryName || 'COLOMBIA').toUpperCase();
+  if (resultsTitle) {
+    resultsTitle.innerText = targetMode === 'albums'
+      ? `ÁLBUMES POPULARES EN ${countryLabel}`
+      : `CANCIONES POPULARES EN ${countryLabel}`;
+  }
+
+  const artistDetailView = document.getElementById('artistDetailView');
+  const playlistSection = document.getElementById('playlistSection');
+  if (artistDetailView) artistDetailView.classList.add('hidden');
+  if (homeSection) homeSection.classList.add('hidden');
+  if (albumDetailView) albumDetailView.classList.add('hidden');
+  if (playlistSection) playlistSection.classList.add('hidden');
+  if (catalogSection) catalogSection.classList.remove('hidden');
+
+  loader.classList.remove('hidden');
+  resultsGrid.innerHTML = '';
+  resultsCount.innerText = 'LOCALIZANDO...';
+
+  try {
+    // Si todavía no se ha cargado el chart del país, consultarlo en paralelo
+    let chartAlbums = Array.isArray(state.homeAlbums) ? [...state.homeAlbums] : [];
+    let chartTracks = Array.isArray(state.rankingTracks) ? [...state.rankingTracks] : [];
+    const needChart = (targetMode === 'albums' && chartAlbums.length === 0) || (targetMode === 'tracks' && chartTracks.length === 0);
+    const chartPromise = needChart
+      ? fetch('/api/top-colombia').then(r => r.json()).catch(() => null)
+      : Promise.resolve(null);
+
+    const sampledArtists = shuffleArrayCopy(VARIED_CO_ARTISTS).slice(0, 8);
+    const artistPromises = sampledArtists.map(name =>
+      fetchDeezerJsonp(
+        targetMode === 'albums'
+          ? `/search/album?q=${encodeURIComponent(name)}&limit=3`
+          : `/search?q=${encodeURIComponent(name)}&limit=4`
+      ).then(res => ({ name, data: Array.isArray(res?.data) ? res.data : [] })).catch(() => ({ name, data: [] }))
+    );
+
+    const [chartRes, ...artistResults] = await Promise.all([chartPromise, ...artistPromises]);
+    if (reqId !== discoveryReqId) return;
+
+    if (chartRes && chartRes.success) {
+      if (chartRes.countryName) {
+        state.homeCountryName = chartRes.countryName;
+        if (resultsTitle) {
+          resultsTitle.innerText = targetMode === 'albums'
+            ? `ÁLBUMES POPULARES EN ${String(chartRes.countryName).toUpperCase()}`
+            : `CANCIONES POPULARES EN ${String(chartRes.countryName).toUpperCase()}`;
+        }
+      }
+      if (Array.isArray(chartRes.albums) && chartRes.albums.length > 0) {
+        chartAlbums = chartRes.albums;
+        state.homeAlbums = chartRes.albums;
+      }
+      if (Array.isArray(chartRes.tracks) && chartRes.tracks.length > 0) {
+        chartTracks = chartRes.tracks;
+        state.rankingTracks = chartRes.tracks;
+      }
+    }
+
+    if (targetMode === 'albums') {
+      const seen = new Set();
+      const artistCount = new Map();
+      const out = [];
+      const tryAddAlbum = (a, maxPerArtist = 2) => {
+        if (!a || !a.title || !a.artist) return false;
+        const idKey = normalizeStr(`${a.artist}:::${a.title}`);
+        if (seen.has(idKey)) return false;
+        const ak = pickPrimaryArtistKey(a.artist);
+        if ((artistCount.get(ak) || 0) >= maxPerArtist) return false;
+        seen.add(idKey);
+        artistCount.set(ak, (artistCount.get(ak) || 0) + 1);
+        out.push(a);
+        return true;
+      };
+
+      // 1° mezclar primero el chart real del país (1 álbum por artista para variedad máxima)
+      shuffleArrayCopy(chartAlbums).forEach(a => tryAddAlbum(a, 1));
+      // 2° intercalar 1 álbum por cada artista variado de Colombia
+      for (const bucket of artistResults) {
+        const picked = bucket.data.find(a => a && a.id && a.title && Number(a.nb_tracks || 2) > 1) || bucket.data[0];
+        if (!picked) continue;
+        tryAddAlbum({
+          id: `deezer_${picked.id}`,
+          deezerId: picked.id,
+          title: picked.title,
+          artist: getFullArtistCredits(picked.artist?.name || bucket.name, picked.title),
+          coverXl: picked.cover_xl || picked.cover_big || picked.cover_medium || '',
+          nbTracks: picked.nb_tracks || '—'
+        }, 1);
+      }
+      // 3° si faltan tarjetas, permitir hasta 2 por artista
+      for (const a of chartAlbums) {
+        if (out.length >= 20) break;
+        tryAddAlbum(a, 2);
+      }
+      renderAlbums(out.slice(0, 20));
+    } else {
+      const seen = new Set();
+      const artistCount = new Map();
+      const out = [];
+      const tryAddTrack = (t, maxPerArtist = 2) => {
+        if (!t || !t.title || !t.artist) return false;
+        const k = normalizeStr(`${t.artist}:::${t.title.replace(/\s*[\(\[].*?[\)\]]/g, '')}`);
+        if (seen.has(k)) return false;
+        const ak = pickPrimaryArtistKey(t.artist);
+        if ((artistCount.get(ak) || 0) >= maxPerArtist) return false;
+        seen.add(k);
+        artistCount.set(ak, (artistCount.get(ak) || 0) + 1);
+        out.push(t);
+        return true;
+      };
+
+      // 1° incluir primero el Top real del país (máx. 1–2 por artista)
+      shuffleArrayCopy(chartTracks).forEach(t => tryAddTrack(t, 1));
+      // 2° intercalar canciones variadas de artistas escuchados en Colombia
+      const mappedBuckets = artistResults.map(b => b.data.map(t => ({
+        id: `deezer_${t.id}`,
+        deezerId: t.id,
+        title: t.title,
+        artist: getFullArtistCredits(t.artist?.name || b.name, t.title),
+        album: t.album?.title || 'Single',
+        albumId: t.album?.id ? `deezer_${t.album.id}` : null,
+        coverXl: t.album?.cover_xl || t.album?.cover_big || t.artist?.picture_xl || '',
+        duration: t.duration || 0,
+        preview: t.preview || null,
+        link: t.link || `https://www.deezer.com/track/${t.id}`,
+        lucidaUrl: `https://lucida.to/?url=${encodeURIComponent(t.link || `https://www.deezer.com/track/${t.id}`)}`,
+        source: 'deezer'
+      })));
+      for (let round = 0; round < 2 && out.length < 24; round++) {
+        for (const bucket of mappedBuckets) {
+          if (out.length >= 24) break;
+          const item = bucket[round];
+          if (item) tryAddTrack(item, 2);
+        }
+      }
+      renderTracks(out.slice(0, 24));
+    }
+  } catch (err) {
+    console.warn('Error cargando descubrimiento variado:', err.message);
+    resultsGrid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; padding: 3rem; color: var(--text-dim);">No se pudo cargar la selección variada. Usa el buscador para encontrar cualquier artista o canción.</div>`;
+  } finally {
+    if (reqId === discoveryReqId) loader.classList.add('hidden');
+  }
 }
 
 // Búsqueda Híbrida (Backend Render + Cliente Deezer JSONP Directo)
@@ -2436,7 +2619,7 @@ function renderAlbums(albums) {
     resultsGrid.innerHTML = `
       <div style="grid-column: 1/-1; text-align: center; padding: 4rem 1rem;">
         <h3 style="font-family: var(--font-logo); color: var(--vice-pink);">No se encontraron álbumes</h3>
-        <p style="color: var(--text-dim); margin-top: 0.5rem;">Prueba buscando el nombre directo del artista o canción (ej: Blessd Superstar, Karol G, Feid).</p>
+        <p style="color: var(--text-dim); margin-top: 0.5rem;">Prueba buscando el nombre directo del artista o canción (ej: Karol G, Feid, Bad Bunny, Blessd).</p>
       </div>
     `;
     return;
@@ -6434,7 +6617,9 @@ async function loadHomeContent() {
       }
     }
 
-    // Guardar tracks en state para navegación siguiente/anterior
+    // Guardar tracks/álbumes/país en state para navegación y descubrimiento variado
+    state.homeCountryName = countryName;
+    state.homeAlbums = albums;
     state.rankingTracks = tracks;
     prewarmTrackVideoIds(tracks);
 

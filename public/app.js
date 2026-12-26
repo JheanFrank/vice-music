@@ -3921,9 +3921,15 @@ function startNativeStreamPlayback(scAudio, trackObj, requestId, options = {}) {
   state.playbackSource = 'full_stream';
   trackObj._triedLiveFallback = isLiveProxy;
   if (scAudio.duration > 30) {
+    const prevDur = Number(trackObj.duration || 0);
     trackObj.duration = scAudio.duration;
     if (state.currentTrack) state.currentTrack.duration = scAudio.duration;
     if (totalTimeLabel) totalTimeLabel.innerText = formatTime(scAudio.duration);
+    // Si el stream real (ej: SoundCloud 227s) difiere >=5s de la duración de Deezer/letra cargada (ej: 234s), re-sincronizar letra exacta
+    const refDur = Number(appleMusicState.lyricsMetaDur || prevDur || 0);
+    if (refDur > 30 && Math.abs(scAudio.duration - refDur) >= 5 && appleMusicState.trackKey) {
+      fetchAppleMusicLyrics(trackObj.artist, trackObj.title, scAudio.duration);
+    }
   }
   if (playerModeBadge) {
     playerModeBadge.innerText = isLiveProxy ? '🎧 AUDIO COMPLETO NATIVO' : '🎧 AUDIO HI-FI OFICIAL';
@@ -6510,6 +6516,18 @@ function closeAppleMusicModal(navOpts = {}) {
   document.body.style.overflow = '';
 }
 
+function centerActiveLyricLine(activeEl, behavior = 'smooth') {
+  if (!activeEl || !amLyricsContainer) return;
+  const cRect = amLyricsContainer.getBoundingClientRect();
+  const eRect = activeEl.getBoundingClientRect();
+  if (!cRect.height) return;
+  const rawTarget = amLyricsContainer.scrollTop + (eRect.top - cRect.top) - (cRect.height / 2) + (eRect.height / 2);
+  const maxScroll = Math.max(0, amLyricsContainer.scrollHeight - amLyricsContainer.clientHeight);
+  const targetTop = Math.max(0, Math.min(maxScroll, rawTarget));
+  const jumpLarge = Math.abs(targetTop - amLyricsContainer.scrollTop) > cRect.height * 1.1;
+  amLyricsContainer.scrollTo({ top: targetTop, behavior: (behavior === 'instant' || jumpLarge) ? 'instant' : 'smooth' });
+}
+
 function switchAppleMusicTab(tab) {
   appleMusicState.activeTab = tab;
   if (tab === 'cover') {
@@ -6531,7 +6549,7 @@ function switchAppleMusicTab(tab) {
       fetchAppleMusicLyrics(state.currentTrack.artist, state.currentTrack.title, state.currentTrack.duration || 0);
     } else if (appleMusicState.activeLyricIndex >= 0 && appleMusicState.lyrics[appleMusicState.activeLyricIndex]?.el && amLyricsContainer) {
       const activeEl = appleMusicState.lyrics[appleMusicState.activeLyricIndex].el;
-      amLyricsContainer.scrollTo({ top: Math.max(0, activeEl.offsetTop - amLyricsContainer.clientHeight / 2 + activeEl.offsetHeight / 2), behavior: 'instant' });
+      requestAnimationFrame(() => centerActiveLyricLine(activeEl, 'instant'));
     }
     startLyricsSyncTicker();
   }
@@ -6956,11 +6974,9 @@ function updateLyricsSync(currentTime) {
       const activeEl = list[activeIdx].el;
       activeEl.classList.remove('past');
       activeEl.classList.add('active');
-      // Centrar en el contenedor usando geometría fija (sin transición de font-size -> cero reflow!)
+      // Centrar exacto relativo al viewport interno de letras (independiente de offsetParent o padding)
       if (appleMusicState.isOpen && appleMusicState.activeTab === 'lyrics' && amLyricsContainer) {
-        const targetTop = Math.max(0, activeEl.offsetTop - amLyricsContainer.clientHeight / 2 + activeEl.offsetHeight / 2);
-        const jumpLarge = Math.abs(targetTop - amLyricsContainer.scrollTop) > amLyricsContainer.clientHeight * 1.1;
-        amLyricsContainer.scrollTo({ top: targetTop, behavior: jumpLarge ? 'instant' : 'smooth' });
+        centerActiveLyricLine(activeEl, 'smooth');
       }
     }
   }

@@ -3444,14 +3444,22 @@ body {
 
 /* Cuerpo Principal Apple Music */
 .am-main-body {
-  flex: 1;
+  flex: 1 1 0%;
   display: flex;
   align-items: center;
   justify-content: center;
   min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
   position: relative;
   width: 100%;
-  padding: 1rem 0;
+  padding: 0.75rem 0;
+  box-sizing: border-box;
+}
+
+.apple-music-modal.am-tab-lyrics-open .am-main-body {
+  align-items: stretch !important;
+  overflow: hidden !important;
 }
 
 /* Vista de Carátula Limpia y Centrada */
@@ -4008,19 +4016,28 @@ body {
 .am-lyrics-section {
   width: 100%;
   max-width: 680px;
+  flex: 1 1 0%;
   height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  animation: fadeInHome 0.3s ease-out;
+  animation: fadeInHome 0.25s ease-out;
 }
 
 .am-lyrics-header {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.6rem;
   flex-wrap: wrap;
-  margin-bottom: 0.75rem;
+  margin-bottom: 0.6rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .am-lyrics-controls {
@@ -4043,6 +4060,7 @@ body {
 .am-offset-readout {
   background: transparent;
   border: none;
+  outline: none;
   color: rgba(255, 255, 255, 0.88);
   font-family: var(--font-mono);
   font-size: 0.62rem;
@@ -4051,6 +4069,11 @@ body {
   border-radius: 999px;
   cursor: pointer;
   line-height: 1.2;
+}
+
+.am-offset-btn:focus-visible,
+.am-offset-readout:focus-visible {
+  box-shadow: 0 0 0 1px rgba(0, 240, 255, 0.7);
 }
 
 .am-offset-btn:hover,
@@ -4085,17 +4108,40 @@ body {
 }
 
 .am-lyrics-scroll-container {
-  flex: 1;
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
   overflow-y: auto;
-  padding: 35% 1rem;
+  overflow-x: hidden;
+  padding: 3.2rem 1rem 4.2rem;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 1.15rem;
+  gap: 0.95rem;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   contain: layout style;
-  mask-image: linear-gradient(to bottom, transparent, black 14%, black 86%, transparent);
-  -webkit-mask-image: linear-gradient(to bottom, transparent, black 14%, black 86%, transparent);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+  mask-image: linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%);
+}
+
+.am-lyrics-scroll-container::-webkit-scrollbar {
+  width: 6px;
+}
+
+.am-lyrics-scroll-container::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.am-lyrics-scroll-container::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+}
+
+.am-lyrics-scroll-container::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.38);
 }
 
 .am-lyric-line {
@@ -7090,12 +7136,23 @@ body {
 }
 
 .apple-music-modal.has-motion-fullscreen .am-lyrics-section {
-  background: rgba(6, 3, 16, 0.58);
+  background: rgba(6, 3, 16, 0.64);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 22px;
-  padding: 1rem;
-  align-self: center;
+  padding: 0.9rem 1rem;
+  box-sizing: border-box;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  align-self: stretch;
+}
+
+.am-controls-footer {
+  position: relative;
+  z-index: 6;
 }
 
 .album-hero-cover-wrapper {

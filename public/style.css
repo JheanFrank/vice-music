@@ -3328,7 +3328,10 @@ body {
               radial-gradient(circle at 70% 60%, rgba(0, 240, 255, 0.32), transparent 55%),
               radial-gradient(circle at 50% 80%, rgba(157, 0, 255, 0.42), transparent 52%),
               radial-gradient(circle at 20% 70%, rgba(255, 184, 0, 0.22), transparent 48%);
-  filter: blur(48px);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  filter: blur(55px) saturate(1.15);
   opacity: 0.72;
   animation: auroraMesh 20s ease-in-out infinite alternate;
   will-change: transform;
@@ -3369,8 +3372,12 @@ body {
   margin: 0 auto;
   padding: calc(1rem + env(safe-area-inset-top, 0px)) 1.5rem calc(1.4rem + env(safe-area-inset-bottom, 0px));
   justify-content: space-between;
-  overflow: hidden;
+  overflow: visible;
   box-sizing: border-box;
+}
+
+.apple-music-modal.am-tab-lyrics-open .am-container {
+  overflow: hidden;
 }
 
 /* Barra Superior Apple Music */
@@ -3442,7 +3449,7 @@ body {
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
 }
 
-/* Cuerpo Principal Apple Music */
+/* Cuerpo Principal Apple Music (overflow visible en portada para que el glow no se corte en un cuadro) */
 .am-main-body {
   flex: 1 1 0%;
   display: flex;
@@ -3450,7 +3457,7 @@ body {
   justify-content: center;
   min-height: 0;
   max-height: 100%;
-  overflow: hidden;
+  overflow: visible;
   position: relative;
   width: 100%;
   padding: 0.75rem 0;
@@ -3487,11 +3494,15 @@ body {
 
 .am-cover-glow {
   position: absolute;
-  inset: -15px;
-  border-radius: 36px;
-  background: radial-gradient(circle, rgba(255, 42, 133, 0.5), rgba(0, 240, 255, 0.35), transparent 70%);
-  filter: blur(45px);
-  opacity: 0.8;
+  inset: -24px;
+  border-radius: 44px;
+  background: radial-gradient(circle, rgba(255, 42, 133, 0.45), rgba(0, 240, 255, 0.3), transparent 72%);
+  background-size: cover;
+  background-position: center;
+  filter: blur(48px);
+  opacity: 0.65;
+  pointer-events: none;
+  z-index: 0;
   transition: opacity 0.4s ease;
 }
 
@@ -3587,6 +3598,8 @@ body {
 
 /* METADATOS LIMPIOS DEBAJO DE LA CARÁTULA */
 .am-track-info {
+  position: relative;
+  z-index: 2;
   text-align: center;
   display: flex;
   flex-direction: column;

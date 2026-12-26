@@ -2021,6 +2021,7 @@ function setupEventListeners() {
   }
   if (amTrackAlbum) {
     const triggerAmAlbum = () => {
+      if (amTrackAlbum.classList.contains('is-single')) return;
       if (state.currentTrack) openAlbumForTrack(state.currentTrack);
     };
     amTrackAlbum.addEventListener('click', triggerAmAlbum);
@@ -2460,68 +2461,202 @@ function renderAlbums(albums) {
   });
 }
 
-const resolvedAlbumIdCache = new Map();
-
-async function openAlbumForTrack(t) {
-  if (!t) return;
-  if (appleMusicState.isOpen) closeAppleMusicModal({ fromHistory: true });
-
-  // 1. Si la pista ya trae albumId directo
-  if (t.albumId && t.albumId !== 'null' && t.albumId !== 'undefined') {
-    openAlbumDetail(t.albumId);
-    return;
+const ALBUM_META_CACHE_KEY = 'vice_album_meta_v1';
+const albumMetaCache = new Map();
+const albumMetaInflight = new Map();
+try {
+  const rawAlb = JSON.parse(localStorage.getItem(ALBUM_META_CACHE_KEY) || '{}');
+  if (rawAlb && typeof rawAlb === 'object') {
+    for (const [k, v] of Object.entries(rawAlb)) {
+      if (v && typeof v === 'object') albumMetaCache.set(k, v);
+    }
   }
+} catch (_) {}
 
+function saveAlbumMetaCacheEntry(key, val) {
+  if (!key || !val) return;
+  albumMetaCache.set(key, val);
+  try {
+    const entries = Array.from(albumMetaCache.entries()).slice(-300);
+    localStorage.setItem(ALBUM_META_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch (_) {}
+}
+
+function getTrackAlbumCacheKey(t) {
+  if (!t) return '';
+  if (t.albumId && t.albumId !== 'null' && t.albumId !== 'undefined') {
+    return `id:::${String(t.albumId)}`;
+  }
   const primaryArtist = cleanArtistName((t.artist || '').split(/\s+(?:x|X|&|ft\.?|feat\.?|con)\s+|\s*[,&]\s*/i)[0]);
   const cleanTitle = (t.title || '').replace(/\s*[\(\[].*?[\)\]]/gi, '').trim();
   const cleanAlbum = (t.album && !/^(?:Álbum|Album|Álbum Desconocido|Álbum Oficial|Single|Sencillo)$/i.test(t.album.trim())) ? t.album.trim() : '';
-  const cacheKey = `${normalizeStr(primaryArtist)}:::${normalizeStr(cleanAlbum || cleanTitle)}`;
-  if (resolvedAlbumIdCache.has(cacheKey)) {
-    openAlbumDetail(resolvedAlbumIdCache.get(cacheKey));
+  return `${normalizeStr(primaryArtist)}:::${normalizeStr(cleanAlbum)}:::${normalizeStr(cleanTitle)}`;
+}
+
+function getCachedTrackAlbumMeta(t) {
+  if (!t) return null;
+  if (t.albumId && Number(t.albumNbTracks) > 0) {
+    return { id: String(t.albumId), nbTracks: Number(t.albumNbTracks), title: t.album || '' };
+  }
+  const k = getTrackAlbumCacheKey(t);
+  return k && albumMetaCache.has(k) ? albumMetaCache.get(k) : null;
+}
+
+async function resolveTrackAlbumMeta(t) {
+  if (!t) return null;
+  const cached = getCachedTrackAlbumMeta(t);
+  if (cached) return cached;
+
+  const key = getTrackAlbumCacheKey(t);
+  if (!key) return null;
+  if (albumMetaInflight.has(key)) return albumMetaInflight.get(key);
+
+  const work = (async () => {
+    try {
+      let targetAlbumId = (t.albumId && t.albumId !== 'null' && t.albumId !== 'undefined') ? String(t.albumId) : null;
+      let targetAlbumTitle = t.album || '';
+
+      if (!targetAlbumId) {
+        const primaryArtist = cleanArtistName((t.artist || '').split(/\s+(?:x|X|&|ft\.?|feat\.?|con)\s+|\s*[,&]\s*/i)[0]);
+        const cleanTitle = (t.title || '').replace(/\s*[\(\[].*?[\)\]]/gi, '').trim();
+        const cleanAlbum = (t.album && !/^(?:Álbum|Album|Álbum Desconocido|Álbum Oficial|Single|Sencillo)$/i.test(t.album.trim())) ? t.album.trim() : '';
+
+        if (cleanTitle) {
+          const trkSearch = await fetchDeezerJsonp(`/search?q=${encodeURIComponent(`${primaryArtist} ${cleanTitle}`.trim())}&limit=6`);
+          const list = Array.isArray(trkSearch?.data) ? trkSearch.data : [];
+          const normTit = normalizeStr(cleanTitle);
+          const normAlb = normalizeStr(cleanAlbum);
+          const normArt = normalizeStr(primaryArtist);
+          let best = null;
+          if (normAlb) {
+            best = list.find(d => d?.album?.id && (normalizeStr(d.album.title || '') === normAlb || normalizeStr(d.album.title || '').includes(normAlb)) && (!normArt || normalizeStr(d.artist?.name || '').includes(normArt) || normArt.includes(normalizeStr(d.artist?.name || ''))));
+          }
+          if (!best) {
+            best = list.find(d => {
+              if (!d?.album?.id) return false;
+              const dt = normalizeStr(d.title || '');
+              const da = normalizeStr(d.artist?.name || '');
+              return (dt.includes(normTit) || normTit.includes(dt)) && (!normArt || da.includes(normArt) || normArt.includes(da));
+            });
+          }
+          if (best?.album?.id) {
+            targetAlbumId = `deezer_${best.album.id}`;
+            targetAlbumTitle = best.album.title || targetAlbumTitle;
+          }
+        }
+
+        if (!targetAlbumId && cleanAlbum) {
+          const albSearch = await fetchDeezerJsonp(`/search/album?q=${encodeURIComponent(`${primaryArtist} ${cleanAlbum}`.trim())}&limit=3`);
+          if (albSearch?.data?.[0]?.id) {
+            targetAlbumId = `deezer_${albSearch.data[0].id}`;
+            targetAlbumTitle = albSearch.data[0].title || targetAlbumTitle;
+          }
+        }
+      }
+
+      if (!targetAlbumId) {
+        const miss = { id: null, nbTracks: 1, title: targetAlbumTitle };
+        saveAlbumMetaCacheEntry(key, miss);
+        return miss;
+      }
+
+      let nbTracks = Number(t.albumNbTracks || 0);
+      if (!nbTracks && targetAlbumId.startsWith('deezer_')) {
+        const dzId = targetAlbumId.replace('deezer_', '');
+        const albDetail = await fetchDeezerJsonp(`/album/${dzId}`);
+        if (albDetail && Number(albDetail.nb_tracks) > 0) {
+          nbTracks = Number(albDetail.nb_tracks);
+          targetAlbumTitle = albDetail.title || targetAlbumTitle;
+        }
+      }
+      const meta = { id: targetAlbumId, nbTracks: nbTracks || 1, title: targetAlbumTitle };
+      saveAlbumMetaCacheEntry(key, meta);
+      return meta;
+    } catch (_) {
+      return null;
+    } finally {
+      albumMetaInflight.delete(key);
+    }
+  })();
+
+  albumMetaInflight.set(key, work);
+  return work;
+}
+
+function setAmAlbumLinkEnabled(enabled) {
+  if (!amTrackAlbum) return;
+  if (enabled) {
+    amTrackAlbum.classList.remove('is-single');
+    amTrackAlbum.setAttribute('role', 'button');
+    amTrackAlbum.setAttribute('aria-disabled', 'false');
+    amTrackAlbum.tabIndex = 0;
+    amTrackAlbum.title = 'Ver álbum completo';
+  } else {
+    amTrackAlbum.classList.add('is-single');
+    amTrackAlbum.removeAttribute('role');
+    amTrackAlbum.setAttribute('aria-disabled', 'true');
+    amTrackAlbum.tabIndex = -1;
+    amTrackAlbum.title = '';
+  }
+}
+
+function syncAmAlbumLinkForTrack(track) {
+  if (!track) { setAmAlbumLinkEnabled(false); return; }
+  const cached = getCachedTrackAlbumMeta(track);
+  if (cached) {
+    setAmAlbumLinkEnabled(cached.nbTracks > 1 && !!cached.id);
+    if (cached.id && cached.nbTracks > 1) {
+      track.albumId = cached.id;
+      track.albumNbTracks = cached.nbTracks;
+    }
     return;
   }
+  setAmAlbumLinkEnabled(false);
+  const expectedKey = getTrackAlbumCacheKey(track);
+  resolveTrackAlbumMeta(track).then(meta => {
+    if (!state.currentTrack || getTrackAlbumCacheKey(state.currentTrack) !== expectedKey) return;
+    if (meta && meta.nbTracks > 1 && meta.id) {
+      state.currentTrack.albumId = meta.id;
+      state.currentTrack.albumNbTracks = meta.nbTracks;
+      setAmAlbumLinkEnabled(true);
+    } else {
+      setAmAlbumLinkEnabled(false);
+    }
+  });
+}
 
-  // 2. Buscar primero el álbum exacto por canción en Deezer (resuelve incluso sencillos/remixes)
-  if (cleanTitle) {
-    try {
-      const trkSearch = await fetchDeezerJsonp(`/search?q=${encodeURIComponent(`${primaryArtist} ${cleanTitle}`.trim())}&limit=5`);
-      const list = Array.isArray(trkSearch?.data) ? trkSearch.data : [];
-      const normTit = normalizeStr(cleanTitle);
-      const normAlb = normalizeStr(cleanAlbum);
-      const best = list.find(d => {
-        if (!d?.album?.id) return false;
-        const dt = normalizeStr(d.title || '');
-        const da = normalizeStr(d.album?.title || '');
-        if (normAlb && (da === normAlb || da.includes(normAlb))) return true;
-        return dt.includes(normTit) || normTit.includes(dt);
-      }) || list.find(d => d?.album?.id);
-      if (best?.album?.id) {
-        const idStr = `deezer_${best.album.id}`;
-        resolvedAlbumIdCache.set(cacheKey, idStr);
-        openAlbumDetail(idStr);
-        return;
-      }
-    } catch (_) {}
+async function openAlbumForTrack(t) {
+  if (!t) return;
+  const meta = await resolveTrackAlbumMeta(t);
+  if (!meta || !meta.id || meta.nbTracks <= 1) {
+    // Sencillo de 1 canción: no habilitar ni abrir ningún álbum ni fallback equivocado
+    return;
   }
+  if (appleMusicState.isOpen) closeAppleMusicModal({ fromHistory: true });
+  openAlbumDetail(meta.id);
+}
 
-  // 3. Fallback por nombre de álbum en Deezer
-  if (cleanAlbum) {
-    try {
-      const albSearch = await fetchDeezerJsonp(`/search/album?q=${encodeURIComponent(`${primaryArtist} ${cleanAlbum}`.trim())}&limit=3`);
-      if (albSearch?.data?.[0]?.id) {
-        const idStr = `deezer_${albSearch.data[0].id}`;
-        resolvedAlbumIdCache.set(cacheKey, idStr);
-        openAlbumDetail(idStr);
-        return;
+async function enrichPlaylistAlbumMetaInBackground(list) {
+  if (!Array.isArray(list) || list.length === 0) return;
+  const missing = list.map((t, idx) => ({ t, idx })).filter(({ t }) => t && !getCachedTrackAlbumMeta(t));
+  for (let i = 0; i < missing.length; i += 4) {
+    const batch = missing.slice(i, i + 4);
+    await Promise.all(batch.map(async ({ t, idx }) => {
+      const meta = await resolveTrackAlbumMeta(t);
+      if (!meta || state.currentMode !== 'playlist') return;
+      const cell = document.querySelector(`#playlistTracklist .playlist-row[data-index="${idx}"] .pl-col-album`);
+      if (cell) {
+        if (meta.nbTracks > 1 && meta.id) {
+          cell.classList.add('album-clickable');
+          cell.title = 'Ver álbum completo';
+          t.albumId = meta.id;
+          t.albumNbTracks = meta.nbTracks;
+        } else {
+          cell.classList.remove('album-clickable');
+          cell.removeAttribute('title');
+        }
       }
-    } catch (_) {}
-  }
-
-  // 4. Fallback final: abrir perfil del artista para ver discografía
-  if (primaryArtist || t.artist) {
-    openArtistProfile(primaryArtist || t.artist);
-  } else {
-    showToast('📀 No se encontró el álbum de esta canción');
+    }));
   }
 }
 
@@ -2742,7 +2877,7 @@ async function openAlbumDetail(albumId, navOpts = {}) {
       // Escuchar Canción Completa (Audio Oficial)
       trackRow.querySelector('.btn-album-full').addEventListener('click', (e) => {
         e.stopPropagation();
-        playFullSong(fullRowArtist, track.title, album.coverXl, album.title, track.duration, track.preview);
+        playFullSong(fullRowArtist, track.title, album.coverXl, album.title, track.duration, track.preview, null, { albumId: album.id, albumNbTracks: album.tracks.length });
       });
 
       // Menú de 3 puntos: Descargas MP3/FLAC, añadir a cola, etc.
@@ -3209,7 +3344,7 @@ async function openArtistProfile(artistName, navOpts = {}) {
             <h2 class="artist-hero-name">${cleanName}</h2>
             <div class="artist-hero-stats">
               <span>👥 ${artistFans}</span>
-              <span>📀 Audio Master Studio 1000px HD</span>
+              <span>📀 Audio Master Studio</span>
             </div>
           </div>
         </div>
@@ -3395,7 +3530,6 @@ async function switchArtistTab(mode, artistName, artistId) {
             <div class="album-cover-wrapper" title="Clic para ver discografía">
               <img src="${cover}" alt="${a.title}" class="album-cover-img" loading="lazy">
               <div class="cover-overlay-hint"><span>💿 ABRIR ÁLBUM</span></div>
-              <div class="cover-flac-badge">1000PX HD</div>
             </div>
             <div class="album-info">
               <h4 class="album-title" title="${a.title}">${a.title}</h4>
@@ -4130,13 +4264,24 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
   }
 
   state.playbackSource = 'full';
-  // Jamás heredar portada, álbum ni duración de la canción ANTERIOR al cambiar de pista
+  // Jamás heredar álbum ni albumId de un álbum abierto anteriormente (causaba que "Ojalá" abriera "Plastic Beach")
+  const explicitAlbumId = playOptions?.albumId || null;
+  const belongsToCurrentAlbum = !!(
+    state.currentAlbum
+    && Array.isArray(state.currentAlbum.tracks)
+    && state.currentAlbum.tracks.some(tr => normalizeStr(tr.title) === normalizeStr(title))
+    && (!album || normalizeStr(album) === normalizeStr(state.currentAlbum.title))
+  );
+  const trackAlbumTitle = album || (isSameTrack && state.currentTrack?.album) || (belongsToCurrentAlbum ? state.currentAlbum.title : '') || title;
+  const trackAlbumId = explicitAlbumId || (isSameTrack && state.currentTrack?.albumId) || (belongsToCurrentAlbum ? state.currentAlbum.id : null);
+  const trackAlbumNbTracks = Number(playOptions?.albumNbTracks || (isSameTrack && state.currentTrack?.albumNbTracks) || (belongsToCurrentAlbum ? state.currentAlbum.tracks.length : 0)) || 0;
   const trackObj = {
     title,
     artist: fullArtist,
-    cover: cover || (isSameTrack && state.currentTrack?.cover) || (state.currentAlbum && state.currentAlbum.coverXl) || 'https://via.placeholder.com/500/1a0933/ff2a85?text=VI',
-    album: album || (isSameTrack && state.currentTrack?.album) || (state.currentAlbum && state.currentAlbum.title) || title,
-    albumId: (isSameTrack && state.currentTrack?.albumId) || (state.currentAlbum && state.currentAlbum.id) || null,
+    cover: cover || (isSameTrack && state.currentTrack?.cover) || (belongsToCurrentAlbum && state.currentAlbum?.coverXl) || 'https://via.placeholder.com/500/1a0933/ff2a85?text=VI',
+    album: trackAlbumTitle,
+    albumId: trackAlbumId,
+    albumNbTracks: trackAlbumNbTracks,
     duration: parseDurationSec(duration || (isSameTrack && state.currentTrack?.duration) || 0),
     preview: preview || (isSameTrack && state.currentTrack?.preview) || '',
     videoId: resolvedVid || null
@@ -4160,7 +4305,7 @@ async function playFullSong(artist, title, cover = null, album = null, duration 
     playerModeBadge.className = 'spec-pill gold';
   }
 
-  const labelTextFull = (state.currentAlbum && state.currentAlbum.label) || '';
+  const labelTextFull = (belongsToCurrentAlbum && state.currentAlbum && state.currentAlbum.label) || '';
   if (playerLabel) {
     if (labelTextFull) {
       playerLabel.innerText = '🏷️ ' + labelTextFull;
@@ -4693,7 +4838,7 @@ function playNextTrack() {
     const curIdx = state.currentAlbum.tracks.findIndex(t => t.title && t.title.trim().toLowerCase() === curTitle);
     if (curIdx !== -1 && curIdx + 1 < state.currentAlbum.tracks.length) {
       const nextTrack = state.currentAlbum.tracks[curIdx + 1];
-      playFullSong(nextTrack.artist || state.currentAlbum.artist, nextTrack.title, state.currentAlbum.coverXl, state.currentAlbum.title, nextTrack.duration, nextTrack.preview, nextTrack.videoId);
+      playFullSong(nextTrack.artist || state.currentAlbum.artist, nextTrack.title, state.currentAlbum.coverXl, state.currentAlbum.title, nextTrack.duration, nextTrack.preview, nextTrack.videoId, { albumId: state.currentAlbum.id, albumNbTracks: state.currentAlbum.tracks.length });
       return;
     }
   }
@@ -4795,7 +4940,7 @@ function playPreviousTrack() {
     const curIdx = state.currentAlbum.tracks.findIndex(t => t.title && t.title.trim().toLowerCase() === curTitle);
     if (curIdx > 0) {
       const prevTrack = state.currentAlbum.tracks[curIdx - 1];
-      playFullSong(prevTrack.artist || state.currentAlbum.artist, prevTrack.title, state.currentAlbum.coverXl, state.currentAlbum.title, prevTrack.duration, prevTrack.preview);
+      playFullSong(prevTrack.artist || state.currentAlbum.artist, prevTrack.title, state.currentAlbum.coverXl, state.currentAlbum.title, prevTrack.duration, prevTrack.preview, null, { albumId: state.currentAlbum.id, albumNbTracks: state.currentAlbum.tracks.length });
       return;
     }
   }
@@ -4825,6 +4970,23 @@ function openTrackContextMenu(trackData, triggerEl = null) {
   state.contextTrack = trackData;
   if (!amMoreMenu) return;
   updateSmartDjUI();
+  if (amMenuBtnAlbum) {
+    const cachedAlb = getCachedTrackAlbumMeta(trackData);
+    const knownMulti = (Number(trackData.albumNbTracks) > 1 && !!trackData.albumId) || (cachedAlb && cachedAlb.nbTracks > 1 && !!cachedAlb.id);
+    amMenuBtnAlbum.classList.toggle('hidden', !knownMulti);
+    if (!knownMulti && !cachedAlb) {
+      resolveTrackAlbumMeta(trackData).then(meta => {
+        if (state.contextTrack !== trackData || !amMenuBtnAlbum) return;
+        if (meta && meta.nbTracks > 1 && meta.id) {
+          trackData.albumId = meta.id;
+          trackData.albumNbTracks = meta.nbTracks;
+          amMenuBtnAlbum.classList.remove('hidden');
+        } else {
+          amMenuBtnAlbum.classList.add('hidden');
+        }
+      });
+    }
+  }
 
   // Bloquear scroll de fondo para que el menú permanezca completamente quieto
   document.body.style.overflow = 'hidden';
@@ -6358,7 +6520,6 @@ async function loadHomeContent() {
           card.innerHTML = `
             <div class="album-cover-wrapper" title="Clic para ver discografía">
               <img src="${album.coverXl || 'https://via.placeholder.com/300/1a0933/ff2a85?text=VI'}" alt="${album.title}" class="album-cover-img" decoding="async">
-              <div class="cover-flac-badge">1000PX HD</div>
               <div class="album-hover-overlay">
                 <span class="btn-open-album-hint">VER DISCOGRAFÍA</span>
               </div>
@@ -6564,7 +6725,10 @@ function updateAppleMusicTrackInfo(track, options = {}) {
   if (playerArtist && state.currentTrack && normalizeStr(state.currentTrack.title) === normalizeStr(track.title || '')) {
     playerArtist.innerHTML = formatArtistPills(displayArt || 'Artista');
   }
-  if (amTrackAlbum) amTrackAlbum.innerText = track.album || (state.currentAlbum ? state.currentAlbum.title : 'Álbum Oficial');
+  if (amTrackAlbum) {
+    amTrackAlbum.innerText = track.album || 'Single';
+    syncAmAlbumLinkForTrack(track);
+  }
   if (!hasMultiArtists(displayArt)) {
     enrichTrackArtistsAsync(track);
   }
@@ -7434,6 +7598,7 @@ async function loadUserPlaylist() {
   renderCoverflow();
   renderPlaylistTracklist();
   enrichPlaylistCreditsInBackground(state.userPlaylist);
+  enrichPlaylistAlbumMetaInBackground(state.userPlaylist);
   prewarmTrackVideoIds(state.userPlaylist);
 }
 
@@ -7582,7 +7747,7 @@ function renderPlaylistTracklist() {
           <span class="pl-title">${escapeHtml(t.title)}</span>
           <span class="pl-artist pl-track-artist">${formatArtistPills(getDisplayArtist(t))}</span>
         </div>
-        <div class="pl-col-album album-clickable" data-artist="${escapeHtml(t.artist)}" data-album="${escapeHtml(t.album || 'Álbum Oficial')}" title="Buscar álbum oficial">${escapeHtml(t.album || 'Álbum Oficial')}</div>
+        <div class="pl-col-album${(getCachedTrackAlbumMeta(t)?.nbTracks > 1 && getCachedTrackAlbumMeta(t)?.id) ? ' album-clickable' : ''}" data-artist="${escapeHtml(t.artist)}" data-album="${escapeHtml(t.album || 'Single')}"${(getCachedTrackAlbumMeta(t)?.nbTracks > 1 && getCachedTrackAlbumMeta(t)?.id) ? ' title="Ver álbum completo"' : ''}>${escapeHtml(t.album || 'Single')}</div>
         <div class="pl-col-duration">${durationMin}</div>
         <div class="pl-col-actions">
           <button class="pl-act-btn btn-pl-play" title="Reproducir canción completa" data-index="${i}">▶</button>
@@ -7623,9 +7788,10 @@ function renderPlaylistTracklist() {
     });
   });
 
-  // Clic en Álbum en la tabla de playlist -> abre el álbum real directamente
-  container.querySelectorAll('.album-clickable').forEach(el => {
+  // Clic en Álbum en la tabla de playlist -> solo si es álbum con más de 1 canción
+  container.querySelectorAll('.pl-col-album').forEach(el => {
     el.addEventListener('click', (e) => {
+      if (!el.classList.contains('album-clickable')) return;
       e.stopPropagation();
       const idx = parseInt(el.closest('.playlist-row')?.getAttribute('data-index') || '-1', 10);
       const rowTrack = (!isNaN(idx) && state.userPlaylist && state.userPlaylist[idx]) ? state.userPlaylist[idx] : null;

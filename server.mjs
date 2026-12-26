@@ -1986,7 +1986,7 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '9.0.1', status: 'online', engine: 'Vice Music 3D Coverflow + Contained Lyrics Panel, Rect-Exact Scroll Center & SC Duration Lyric Resync' }));
+      return res.end(JSON.stringify({ version: '9.0.2', status: 'online', engine: 'Vice Music 3D Coverflow + Strict Multi-Track Album Links, No Album Leak & Clean Covers' }));
     }
 
     // 0.001 SEO: ROBOTS.TXT

@@ -66,7 +66,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,400;0,700;0,900;1,900&family=Orbitron:wght@600;900&family=Plus+Jakarta+Sans:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=9050">
+  <link rel="stylesheet" href="style.css?v=9060">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
 </head>
 <body>
@@ -91,7 +91,7 @@
       <div class="brand-text">
         <div style="display: flex; align-items: center; gap: 0.6rem;">
           <h1 class="logo-title">VICE<span>MUSIC</span></h1>
-          <span class="version-badge" id="versionBadge" title="Versión de Vice Music">v9.0.5</span>
+          <span class="version-badge" id="versionBadge" title="Versión de Vice Music">v9.0.6</span>
         </div>
         <p class="tagline">LEONIDA STATE // FULL ALBUMS & LOSSLESS VAULT</p>
       </div>
@@ -590,13 +590,6 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
         </button>
 
-        <div class="am-top-center">
-          <div id="amCrossfadeBadge" class="am-dj-pill" title="Crossfade 10s: Transiciones ultra-suaves">
-            <span class="dj-pulse"></span>
-            <span>CROSSFADE 10S</span>
-          </div>
-        </div>
-
         <div class="am-view-tabs">
           <button id="btnAmTabCover" class="am-tab-pill active">CARÁTULA</button>
           <button id="btnAmTabLyrics" class="am-tab-pill">LETRAS</button>
@@ -628,14 +621,13 @@
         <!-- Vista 2: Letras de Canciones Sincronizadas (Live Lyrics) -->
         <div class="am-lyrics-section hidden" id="amLyricsSection">
           <div class="am-lyrics-header">
-            <h3>🎤 LETRAS EN TIEMPO REAL</h3>
+            <h3>LETRA</h3>
             <div class="am-lyrics-controls">
               <div class="am-lyrics-offset-group" title="Ajustar sincronización de letra">
                 <button type="button" id="amLyricsOffsetMinus" class="am-offset-btn" title="Adelantar letra 0.5 s">−0.5s</button>
                 <button type="button" id="amLyricsOffsetReset" class="am-offset-readout" title="Restablecer ajuste a 0.0 s">0.0s</button>
                 <button type="button" id="amLyricsOffsetPlus" class="am-offset-btn" title="Atrasar letra 0.5 s">+0.5s</button>
               </div>
-              <span class="am-lyrics-badge" id="amLyricsBadge">SINCRONIZADA</span>
             </div>
           </div>
 
@@ -890,6 +882,6 @@
   <audio id="audioElementB" preload="auto" playsinline webkit-playsinline></audio>
   
   <script src="https://www.youtube.com/iframe_api"></script>
-  <script src="app.js?v=9050"></script>
+  <script src="app.js?v=9060"></script>
 </body>
 </html>

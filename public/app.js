@@ -2461,14 +2461,15 @@ function renderAlbums(albums) {
   });
 }
 
-const ALBUM_META_CACHE_KEY = 'vice_album_meta_v1';
+const ALBUM_META_CACHE_KEY = 'vice_album_meta_v2';
 const albumMetaCache = new Map();
 const albumMetaInflight = new Map();
+try { localStorage.removeItem('vice_album_meta_v1'); } catch (_) {}
 try {
   const rawAlb = JSON.parse(localStorage.getItem(ALBUM_META_CACHE_KEY) || '{}');
   if (rawAlb && typeof rawAlb === 'object') {
     for (const [k, v] of Object.entries(rawAlb)) {
-      if (v && typeof v === 'object') albumMetaCache.set(k, v);
+      if (v && typeof v === 'object' && v.confirmed && Number(v.nbTracks) > 0) albumMetaCache.set(k, v);
     }
   }
 } catch (_) {}
@@ -2513,6 +2514,26 @@ async function resolveTrackAlbumMeta(t) {
 
   const work = (async () => {
     try {
+      // 1. Preferir endpoint propio /api/album-meta (inmune a bloqueo JSONP en iOS Brave y con caché en servidor)
+      try {
+        const qs = new URLSearchParams({
+          artist: t.artist || '',
+          title: t.title || '',
+          album: t.album || '',
+          albumId: (t.albumId && t.albumId !== 'null' && t.albumId !== 'undefined') ? String(t.albumId) : ''
+        });
+        const srvRes = await fetch(`/api/album-meta?${qs.toString()}`);
+        if (srvRes.ok) {
+          const srvData = await srvRes.json();
+          if (srvData && srvData.confirmed && Number(srvData.nbTracks) > 0) {
+            const meta = { id: srvData.id, nbTracks: Number(srvData.nbTracks), title: srvData.title || t.album || '', confirmed: true };
+            saveAlbumMetaCacheEntry(key, meta);
+            return meta;
+          }
+        }
+      } catch (_) {}
+
+      // 2. Fallback cliente JSONP (solo guarda en caché si Deezer confirmó nb_tracks real > 0)
       let targetAlbumId = (t.albumId && t.albumId !== 'null' && t.albumId !== 'undefined') ? String(t.albumId) : null;
       let targetAlbumTitle = t.album || '';
 
@@ -2554,11 +2575,7 @@ async function resolveTrackAlbumMeta(t) {
         }
       }
 
-      if (!targetAlbumId) {
-        const miss = { id: null, nbTracks: 1, title: targetAlbumTitle };
-        saveAlbumMetaCacheEntry(key, miss);
-        return miss;
-      }
+      if (!targetAlbumId) return null;
 
       let nbTracks = Number(t.albumNbTracks || 0);
       if (!nbTracks && targetAlbumId.startsWith('deezer_')) {
@@ -2569,9 +2586,12 @@ async function resolveTrackAlbumMeta(t) {
           targetAlbumTitle = albDetail.title || targetAlbumTitle;
         }
       }
-      const meta = { id: targetAlbumId, nbTracks: nbTracks || 1, title: targetAlbumTitle };
-      saveAlbumMetaCacheEntry(key, meta);
-      return meta;
+      if (nbTracks > 0) {
+        const meta = { id: targetAlbumId, nbTracks, title: targetAlbumTitle, confirmed: true };
+        saveAlbumMetaCacheEntry(key, meta);
+        return meta;
+      }
+      return null;
     } catch (_) {
       return null;
     } finally {
@@ -2645,7 +2665,6 @@ async function enrichPlaylistAlbumMetaInBackground(list) {
       const meta = await resolveTrackAlbumMeta(t);
       if (!meta || state.currentMode !== 'playlist') return;
       const cell = document.querySelector(`#playlistTracklist .playlist-row[data-index="${idx}"] .pl-col-album`);
-      const mobileChip = document.querySelector(`#playlistTracklist .playlist-row[data-index="${idx}"] .pl-mobile-album-chip`);
       if (meta.nbTracks > 1 && meta.id) {
         t.albumId = meta.id;
         t.albumNbTracks = meta.nbTracks;
@@ -2653,17 +2672,10 @@ async function enrichPlaylistAlbumMetaInBackground(list) {
           cell.classList.add('album-clickable');
           cell.title = 'Ver álbum completo';
         }
-        if (mobileChip) {
-          mobileChip.textContent = `💿 ${meta.title || t.album || 'Álbum'} ›`;
-          mobileChip.classList.remove('hidden');
-        }
       } else {
         if (cell) {
           cell.classList.remove('album-clickable');
           cell.removeAttribute('title');
-        }
-        if (mobileChip) {
-          mobileChip.classList.add('hidden');
         }
       }
     }));
@@ -7756,7 +7768,6 @@ function renderPlaylistTracklist() {
         <div class="pl-col-meta">
           <span class="pl-title">${escapeHtml(t.title)}</span>
           <span class="pl-artist pl-track-artist">${formatArtistPills(getDisplayArtist(t))}</span>
-          <button type="button" class="pl-mobile-album-chip${(getCachedTrackAlbumMeta(t)?.nbTracks > 1 && getCachedTrackAlbumMeta(t)?.id) ? '' : ' hidden'}" data-index="${i}" title="Ver álbum completo">💿 ${escapeHtml(getCachedTrackAlbumMeta(t)?.title || t.album || 'Álbum')} ›</button>
         </div>
         <div class="pl-col-album${(getCachedTrackAlbumMeta(t)?.nbTracks > 1 && getCachedTrackAlbumMeta(t)?.id) ? ' album-clickable' : ''}" data-artist="${escapeHtml(t.artist)}" data-album="${escapeHtml(t.album || 'Single')}"${(getCachedTrackAlbumMeta(t)?.nbTracks > 1 && getCachedTrackAlbumMeta(t)?.id) ? ' title="Ver álbum completo"' : ''}>${escapeHtml(t.album || 'Single')}</div>
         <div class="pl-col-duration">${durationMin}</div>
@@ -7796,17 +7807,6 @@ function renderPlaylistTracklist() {
       e.stopPropagation();
       const artist = el.getAttribute('data-artist');
       if (artist) openArtistProfile(artist);
-    });
-  });
-
-  // Clic en chip compacto de álbum en móvil (solo visible cuando nb_tracks > 1)
-  container.querySelectorAll('.pl-mobile-album-chip').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      const idx = parseInt(btn.getAttribute('data-index') || '-1', 10);
-      const rowTrack = (!isNaN(idx) && state.userPlaylist && state.userPlaylist[idx]) ? state.userPlaylist[idx] : null;
-      if (rowTrack) openAlbumForTrack(rowTrack);
     });
   });
 

@@ -284,6 +284,7 @@ async function fetchYtIosAudioUrl(videoId) {
 
 const RESOLVED_AUDIO_CACHE = new Map();
 const EMBED_CHECK_CACHE = new Map();
+const ALBUM_META_CACHE = new Map();
 const SC_AUDIO_CACHE = new Map(); // cacheKey -> { data, ts }
 const INFLIGHT_SC_MAP = new Map();
 const INFLIGHT_FULLAUDIO_MAP = new Map();
@@ -1986,7 +1987,91 @@ const server = http.createServer(async (req, res) => {
     // 0. VERIFICADOR DE VERSIÓN
     if (pathname === '/api/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ version: '9.0.4', status: 'online', engine: 'Vice Music 3D Coverflow + Seamless Static Cover Glow & Mobile Album Chips' }));
+      return res.end(JSON.stringify({ version: '9.0.5', status: 'online', engine: 'Vice Music 3D Coverflow + Server Album-Meta Endpoint & Clean Playlist Rows' }));
+    }
+
+    // 0.0005 METADATOS DE ÁLBUM (Nb Tracks real desde servidor, inmune a bloqueo JSONP en Brave móvil)
+    if (pathname === '/api/album-meta') {
+      const artistRaw = (reqUrl.searchParams.get('artist') || '').trim();
+      const titleRaw = (reqUrl.searchParams.get('title') || '').trim();
+      const albumRaw = (reqUrl.searchParams.get('album') || '').trim();
+      const albumIdRaw = (reqUrl.searchParams.get('albumId') || '').trim();
+      const primaryArtist = cleanArtistName(artistRaw.split(/\s+(?:x|X|&|ft\.?|feat\.?|con)\s+|\s*[,&]\s*/i)[0]);
+      const cleanTitle = titleRaw.replace(/\s*[\(\[].*?[\)\]]/gi, '').trim();
+      const cleanAlbum = (albumRaw && !/^(?:Álbum|Album|Álbum Desconocido|Álbum Oficial|Single|Sencillo)$/i.test(albumRaw)) ? albumRaw : '';
+      const cacheKey = albumIdRaw
+        ? `id:::${albumIdRaw}`
+        : `${normalizeStr(primaryArtist)}:::${normalizeStr(cleanAlbum)}:::${normalizeStr(cleanTitle)}`;
+
+      const cached = ALBUM_META_CACHE.get(cacheKey);
+      if (cached && (Date.now() - cached.ts < 6 * 60 * 60 * 1000)) {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify(cached.data));
+      }
+
+      let targetAlbumId = (albumIdRaw && albumIdRaw !== 'null' && albumIdRaw !== 'undefined') ? albumIdRaw : null;
+      let targetAlbumTitle = cleanAlbum || '';
+
+      try {
+        if (!targetAlbumId && cleanTitle) {
+          const sr = await fetch(`https://api.deezer.com/search?q=${encodeURIComponent(`${primaryArtist} ${cleanTitle}`.trim())}&limit=6`, {
+            headers: { 'User-Agent': USER_AGENT },
+            signal: AbortSignal.timeout(4000)
+          }).then(r => r.json()).catch(() => null);
+          const list = Array.isArray(sr?.data) ? sr.data : [];
+          const normTit = normalizeStr(cleanTitle);
+          const normAlb = normalizeStr(cleanAlbum);
+          const normArt = normalizeStr(primaryArtist);
+          let best = null;
+          if (normAlb) {
+            best = list.find(d => d?.album?.id && (normalizeStr(d.album.title || '') === normAlb || normalizeStr(d.album.title || '').includes(normAlb)) && (!normArt || normalizeStr(d.artist?.name || '').includes(normArt) || normArt.includes(normalizeStr(d.artist?.name || ''))));
+          }
+          if (!best) {
+            best = list.find(d => {
+              if (!d?.album?.id) return false;
+              const dt = normalizeStr(d.title || '');
+              const da = normalizeStr(d.artist?.name || '');
+              return (dt.includes(normTit) || normTit.includes(dt)) && (!normArt || da.includes(normArt) || normArt.includes(da));
+            });
+          }
+          if (best?.album?.id) {
+            targetAlbumId = `deezer_${best.album.id}`;
+            targetAlbumTitle = best.album.title || targetAlbumTitle;
+          }
+        }
+        if (!targetAlbumId && cleanAlbum) {
+          const ar = await fetch(`https://api.deezer.com/search/album?q=${encodeURIComponent(`${primaryArtist} ${cleanAlbum}`.trim())}&limit=3`, {
+            headers: { 'User-Agent': USER_AGENT },
+            signal: AbortSignal.timeout(4000)
+          }).then(r => r.json()).catch(() => null);
+          if (ar?.data?.[0]?.id) {
+            targetAlbumId = `deezer_${ar.data[0].id}`;
+            targetAlbumTitle = ar.data[0].title || targetAlbumTitle;
+          }
+        }
+        if (!targetAlbumId) {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify({ id: null, nbTracks: 0, title: targetAlbumTitle, confirmed: false }));
+        }
+        if (targetAlbumId.startsWith('deezer_')) {
+          const dzId = targetAlbumId.replace('deezer_', '');
+          const alb = await fetch(`https://api.deezer.com/album/${dzId}`, {
+            headers: { 'User-Agent': USER_AGENT },
+            signal: AbortSignal.timeout(4000)
+          }).then(r => r.json()).catch(() => null);
+          if (alb && Number(alb.nb_tracks) > 0) {
+            const payload = { id: targetAlbumId, nbTracks: Number(alb.nb_tracks), title: alb.title || targetAlbumTitle, confirmed: true };
+            setBoundedCache(ALBUM_META_CACHE, cacheKey, { data: payload, ts: Date.now() }, 450);
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+            return res.end(JSON.stringify(payload));
+          }
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify({ id: targetAlbumId, nbTracks: 0, title: targetAlbumTitle, confirmed: false }));
+      } catch (_) {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify({ id: null, nbTracks: 0, title: targetAlbumTitle, confirmed: false }));
+      }
     }
 
     // 0.001 SEO: ROBOTS.TXT

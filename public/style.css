@@ -3671,11 +3671,12 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 92%;
-  padding: 0.2rem 0.7rem;
+  padding: 0.24rem 0.78rem;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.1);
   border: 1px solid rgba(255, 255, 255, 0.22);
   cursor: pointer;
+  touch-action: manipulation;
   transition: color 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
 }
 
@@ -7258,35 +7259,6 @@ body {
   #tabPlaylist #playlistBadgeCount {
     font-size: 0.5rem !important;
     padding: 0.05rem 0.22rem !important;
-  }
-}
-
-.pl-mobile-album-chip {
-  display: none;
-}
-
-@media (max-width: 768px) {
-  .pl-mobile-album-chip:not(.hidden) {
-    display: inline-flex !important;
-    align-items: center;
-    gap: 0.22rem;
-    margin-top: 0.2rem;
-    max-width: 100%;
-    padding: 0.12rem 0.45rem;
-    border-radius: 999px;
-    border: 1px solid rgba(0, 240, 255, 0.34);
-    background: rgba(0, 240, 255, 0.08);
-    color: rgba(220, 248, 255, 0.92);
-    font-size: 0.63rem;
-    font-weight: 700;
-    line-height: 1.25;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    cursor: pointer;
-  }
-  .pl-mobile-album-chip:active {
-    background: rgba(0, 240, 255, 0.22);
   }
 }
 
